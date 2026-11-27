@@ -21,11 +21,10 @@ import { getRawText, appendContentParts, createAttachmentsGrid } from './rendere
 import { appendThinkingBlock } from './renderer_thinking.js';
 import { appendToolResultInline } from './renderer_tools.js';
 import { addUserFooter, addAssistantFooter } from './renderer_actions.js';
-import { assistantFooterHostIndex, isTransientStatus } from './chat_log_utils.js';
+import { assistantFooterHostIndex, isTransientStatus, isUserMessage } from './chat_log_utils.js';
 
 export { createThinkingBlock, updateThinkingBlock, finalizeThinkingBlock } from './renderer_thinking.js';
 export { createToolStrip, toolStripSetApproval, toolStripSetRunning, toolStripFinalize } from './renderer_tools.js';
-export { refreshMessageFooter } from './renderer_actions.js';
 
 // Wrap scrollToBottom with the same signature expected by callers
 export function scrollToBottom(force = false) { _scrollToBottom(force); }
@@ -229,17 +228,15 @@ export function setStreamingMessageLogIndex(contentEl, logIndex, branch = null) 
   addAssistantFooter(row, getText, logIndex, branch);
 }
 
-function ensureTerminalAssistantFooter(displayLog) {
-  const rows = [...messagesEl().querySelectorAll('.msg-row')];
-  const row = rows.at(-1);
-  if (!row || row.classList.contains('user-row') || row.querySelector('.msg-footer')) return;
-
-  const getText = () => row.querySelector('.msg-content')?.dataset.rawText ||
-    row.querySelector('.msg-content')?.textContent ||
-    row.textContent.trim();
-  const logIndex = assistantFooterHostIndex(displayLog);
+function finishAssistantRow(displayLog, turnStart, turnEnd) {
+  const logIndex = assistantFooterHostIndex(displayLog, turnStart, turnEnd);
   if (logIndex < 0) return;
-  const branch = displayLog[logIndex]?.branch?.kind === 'assistant' ? displayLog[logIndex].branch : null;
+  const row = messagesEl().lastElementChild;
+  if (!row?.classList.contains('msg-row') || row.classList.contains('user-row')) return;
+
+  const entry = displayLog[logIndex];
+  const getText = () => getRawText(entry.content) || row.textContent.trim();
+  const branch = entry.branch?.kind === 'assistant' ? entry.branch : null;
   addAssistantFooter(row, getText, logIndex, branch);
 }
 
@@ -255,7 +252,12 @@ export function renderAllMessages(displayLog) {
     clearMessages();
     return;
   }
+  let turnStart = 0;
   displayLog.forEach((entry, idx) => {
+    if (isUserMessage(entry)) {
+      finishAssistantRow(displayLog, turnStart, idx);
+      turnStart = idx + 1;
+    }
     if (entry.type === 'message') {
       if (entry.role === 'assistant' && !String(entry.content ?? '').trim()) return;
       appendMessage(entry.role, entry.content, idx, entry);
@@ -264,6 +266,6 @@ export function renderAllMessages(displayLog) {
     if (entry.type === 'thinking') appendThinkingBlock(entry.content, idx);
     if (entry.type === 'status' && !isTransientStatus(entry)) appendAssistantStatus(entry.content, idx, entry);
   });
-  ensureTerminalAssistantFooter(displayLog);
+  finishAssistantRow(displayLog, turnStart, displayLog.length);
   _scrollToBottom(true);
 }

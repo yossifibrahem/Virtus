@@ -98,12 +98,7 @@ export async function sendMessage(userText, deps) {
     }
 
     const displayContent = displayAttachments.length
-      ? {
-          text: textToSend,
-          attachments: displayAttachments,
-          imageUrls: imageAttachments.map(entry => entry.url),
-          files: uploadedFiles,
-        }
+      ? { text: textToSend, attachments: displayAttachments }
       : textToSend;
 
     // The workspace metadata is attached to the same message as the image_ref,

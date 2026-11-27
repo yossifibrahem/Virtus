@@ -4,7 +4,7 @@ import { state } from './state.js';
 import { messagesEl } from './renderer_core.js';
 import { copyText } from './clipboard.js';
 import { showToast } from './ui.js';
-import { getRawText, normalizeContentAttachments, createAttachmentsGrid } from './renderer_attachments.js';
+import { normalizeContentAttachments, createAttachmentsGrid } from './renderer_attachments.js';
 
 function createMessageAction(icon, onClick) {
   const btn = createElement('button', { className: 'msg-action-btn', html: `${icon}` });
@@ -29,7 +29,8 @@ function createCopyAction(getText) {
 function createBranchActions(branch, logIndex) {
   if (!branch || !Array.isArray(branch.variants) || branch.variants.length < 2 || logIndex < 0) return [];
 
-  const active = Number.isInteger(branch.active) ? branch.active : 0;
+  const active = branch.active;
+  if (!Number.isInteger(active) || !branch.variants[active]) return [];
   const count = branch.variants.length;
   const switchTo = index => {
     const nextIndex = (index + count) % count;
@@ -62,7 +63,7 @@ export function addUserFooter(row, getText, logIndex, getContent = () => null, b
   addMessageFooter(row, [
     createCopyAction(getText),
     createMessageAction(ICONS.edit, () => {
-      if (logIndex < 0) return;
+      if (logIndex < 0 || state.isStreaming) return;
       startInlineEdit(row, logIndex, getText(), getContent(), branch);
     }),
     ...createBranchActions(branch, logIndex),
@@ -74,9 +75,7 @@ export function addAssistantFooter(row, getText, logIndex, branch = null) {
 
   if (logIndex >= 0) {
     actions.push(createMessageAction(ICONS.refresh, () => {
-      const currentLogIndex = Number(row.dataset.logIndex);
-      const targetLogIndex = Number.isInteger(currentLogIndex) ? currentLogIndex : logIndex;
-      row.dispatchEvent(new CustomEvent('chat:regenerate', { bubbles: true, detail: { logIndex: targetLogIndex } }));
+      row.dispatchEvent(new CustomEvent('chat:regenerate', { bubbles: true, detail: { logIndex } }));
     }));
   }
 
@@ -90,12 +89,7 @@ function startInlineEdit(row, logIndex, currentText, currentContent = null, bran
   const outsideAttachmentsEl = row.querySelector(':scope > .msg-attachments-grid--outside');
   if (!contentEl) return;
 
-  const preservedContent = currentContent && typeof currentContent === 'object' && !Array.isArray(currentContent)
-    ? currentContent
-    : {};
-  const attachments = normalizeContentAttachments(preservedContent);
-  const imageUrls = attachments.filter(entry => entry.kind === 'image').map(entry => entry.url).filter(Boolean);
-  const files = attachments.filter(entry => entry.kind === 'file');
+  const attachments = normalizeContentAttachments(currentContent);
 
   contentEl.style.display = 'none';
   if (outsideAttachmentsEl) outsideAttachmentsEl.style.display = 'none';
@@ -118,12 +112,13 @@ function startInlineEdit(row, logIndex, currentText, currentContent = null, bran
   };
 
   saveBtn.addEventListener('click', () => {
+    if (state.isStreaming) return;
     const newText = textarea.value.trim();
     if (!newText && !attachments.length) return;
     editWrap.remove();
     contentEl.style.display = '';
     if (outsideAttachmentsEl) outsideAttachmentsEl.style.display = '';
-    row.dispatchEvent(new CustomEvent('chat:edit-resend', { bubbles: true, detail: { logIndex, newText, imageUrls, files, attachments } }));
+    row.dispatchEvent(new CustomEvent('chat:edit-resend', { bubbles: true, detail: { logIndex, newText, attachments } }));
   });
 
   cancelBtn.addEventListener('click', cancelEdit);
@@ -138,7 +133,7 @@ function startInlineEdit(row, logIndex, currentText, currentContent = null, bran
   actions.appendChild(saveBtn);
 
   if (attachments.length) {
-    const attachmentStrip = createAttachmentsGrid(preservedContent, { className: 'msg-edit-attachments', edit: true });
+    const attachmentStrip = createAttachmentsGrid(currentContent, { className: 'msg-edit-attachments', edit: true });
     if (attachmentStrip) editWrap.appendChild(attachmentStrip);
   }
 
@@ -152,47 +147,4 @@ function startInlineEdit(row, logIndex, currentText, currentContent = null, bran
     textarea.focus();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
   }, 0);
-}
-
-function rowForLogIndex(logIndex) {
-  const root = messagesEl();
-  const rows = Array.from(root.querySelectorAll('.msg-row'));
-  return rows.find(row => Number(row.dataset.logIndex) === logIndex) ||
-    root.querySelector(`[data-log-index="${logIndex}"]`)?.closest('.msg-row') ||
-    null;
-}
-
-function assistantRowText(row) {
-  return row?.querySelector('.msg-content')?.dataset.rawText ||
-    row?.querySelector('.msg-content')?.textContent ||
-    row?.textContent?.trim() ||
-    '';
-}
-
-function isAssistantFooterHost(entry) {
-  return entry?.role === 'assistant' ||
-    entry?.type === 'thinking' ||
-    entry?.type === 'tool_result' ||
-    entry?.type === 'status';
-}
-
-export function refreshMessageFooter(logIndex) {
-  if (!Number.isInteger(logIndex) || logIndex < 0) return;
-
-  const entry = state.displayLog[logIndex];
-  const row = entry ? rowForLogIndex(logIndex) : null;
-  if (!entry || !row) return;
-
-  if (entry.type === 'message' && entry.role === 'user') {
-    addUserFooter(row, () => getRawText(entry.content), logIndex, () => entry.content, entry.branch);
-    return;
-  }
-
-  if (isAssistantFooterHost(entry)) {
-    const branch = entry.branch?.kind === 'assistant' ? entry.branch : null;
-    const getText = entry.type === 'message'
-      ? () => getRawText(entry.content)
-      : () => assistantRowText(row);
-    addAssistantFooter(row, getText, logIndex, branch);
-  }
 }

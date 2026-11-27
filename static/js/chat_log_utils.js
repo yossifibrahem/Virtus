@@ -4,38 +4,42 @@
 const ASSISTANT_ARTIFACT_TYPES = new Set(['thinking', 'tool_result', 'status']);
 
 export function isTransientStatus(entry) {
-  // Older saved fallback notices predate the presentation field.
-  return entry?.type === 'status' && (entry.presentation === 'toast' ||
-    entry.content === 'This model does not support image inputs. Continuing without images.');
+  return entry?.type === 'status' && entry.presentation === 'toast';
 }
 
 export function isUserMessage(entry) {
   return entry?.type === 'message' && entry.role === 'user';
 }
 
-export function isAssistantMessage(entry) {
+function isAssistantMessage(entry) {
   return entry?.type === 'message' && entry.role === 'assistant';
 }
 
-export function hasAssistantMessageContent(entry) {
+function hasAssistantMessageContent(entry) {
   return isAssistantMessage(entry) && String(entry.content ?? '').trim().length > 0;
 }
 
-export function isAssistantArtifact(entry) {
-  return Boolean(entry && ASSISTANT_ARTIFACT_TYPES.has(entry.type) && !isTransientStatus(entry));
+function isAssistantArtifact(entry) {
+  return Boolean(entry && ASSISTANT_ARTIFACT_TYPES.has(entry.type) && !isTransientStatus(entry) &&
+    (entry.type !== 'thinking' || entry.content));
 }
 
 export function canHostAssistantBranch(entry) {
   return hasAssistantMessageContent(entry) || isAssistantArtifact(entry);
 }
 
-export function logIndexToMessagesIndex(logIndex, displayLog = []) {
-  let count = 0;
-  for (let i = 0; i < logIndex; i++) {
-    const entry = displayLog[i];
-    if (entry && (entry.type === 'message' || entry.type === 'tool_result')) count++;
+export function userMessageIndex(logIndex, displayLog, messages) {
+  if (!isUserMessage(displayLog[logIndex])) return -1;
+
+  // Tool calls without text exist only in the API history. User messages are
+  // the shared landmarks between the two histories.
+  let remaining = displayLog.slice(0, logIndex).filter(isUserMessage).length;
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role !== 'user') continue;
+    if (remaining === 0) return i;
+    remaining--;
   }
-  return count;
+  return -1;
 }
 
 export function assistantTurnStartIndex(logIndex, displayLog = []) {
@@ -46,7 +50,7 @@ export function assistantTurnStartIndex(logIndex, displayLog = []) {
   return 0;
 }
 
-export function terminalAssistantTurnStartIndex(displayLog = []) {
+function terminalAssistantTurnStartIndex(displayLog = []) {
   for (let i = displayLog.length - 1; i >= 0; i--) {
     if (isUserMessage(displayLog[i])) return i + 1;
   }
@@ -54,23 +58,24 @@ export function terminalAssistantTurnStartIndex(displayLog = []) {
 }
 
 export function lastAssistantMessageIndex(displayLog = []) {
-  for (let i = displayLog.length - 1; i >= 0; i--) {
+  const turnStart = terminalAssistantTurnStartIndex(displayLog);
+  for (let i = displayLog.length - 1; i >= turnStart; i--) {
     if (hasAssistantMessageContent(displayLog[i])) return i;
   }
   return -1;
 }
 
-export function assistantFooterHostIndex(displayLog = [], turnStart = terminalAssistantTurnStartIndex(displayLog)) {
-  for (let i = displayLog.length - 1; i >= turnStart; i--) {
-    if (hasAssistantMessageContent(displayLog[i])) return i;
-  }
-
-  for (let i = turnStart; i < displayLog.length; i++) {
+export function assistantFooterHostIndex(displayLog = [], turnStart = terminalAssistantTurnStartIndex(displayLog), turnEnd = displayLog.length) {
+  for (let i = turnStart; i < turnEnd; i++) {
     const entry = displayLog[i];
     if (canHostAssistantBranch(entry) && entry.branch?.kind === 'assistant') return i;
   }
 
-  for (let i = displayLog.length - 1; i >= turnStart; i--) {
+  for (let i = turnEnd - 1; i >= turnStart; i--) {
+    if (hasAssistantMessageContent(displayLog[i])) return i;
+  }
+
+  for (let i = turnEnd - 1; i >= turnStart; i--) {
     if (canHostAssistantBranch(displayLog[i])) return i;
   }
 
@@ -78,13 +83,9 @@ export function assistantFooterHostIndex(displayLog = [], turnStart = terminalAs
 }
 
 export function branchHostIndex(segment = [], kind) {
-  if (kind === 'user') return segment.findIndex(isUserMessage);
+  if (kind === 'user') return isUserMessage(segment[0]) ? 0 : -1;
 
-  // Assistant branch controls live in the assistant footer. A single assistant
-  // turn can contain several display entries when tools are used, and history
-  // rendering reuses one assistant row for that whole turn. Hosting the branch
-  // on the first assistant message lets later tool/final-answer entries replace
-  // the footer, so the branch arrows disappear after regenerate. Anchor the
-  // branch to the same entry that owns the footer instead.
-  return assistantFooterHostIndex(segment, 0);
+  // The saved suffix may include later turns with branches of their own.
+  const nextUser = segment.findIndex(isUserMessage);
+  return assistantFooterHostIndex(segment, 0, nextUser < 0 ? segment.length : nextUser);
 }

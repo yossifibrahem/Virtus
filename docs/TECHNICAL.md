@@ -282,10 +282,9 @@ deletion cascades through chats, histories and images after successful runtime
 cleanup. Database and Docker cleanup are separate operations, with Docker cleanup
 ordered first.
 
-The image table is added automatically to existing version-1 databases. Legacy
-conversation/folder JSON files and file-based images are not imported. Draft image
-previews stay local; sending creates the chat before uploading image bytes to its
-image endpoint. Workspace copies of images remain ordinary volume files.
+Draft image previews stay local. Sending creates the chat before uploading image
+bytes to its image endpoint. Workspace copies of images remain ordinary volume
+files.
 
 ### Configuration and backup
 

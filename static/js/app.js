@@ -239,18 +239,18 @@ function bindInputEvents() {
 
   // Edit & Resend — dispatched from renderer when user confirms an edit
   document.getElementById('messages').addEventListener('chat:edit-resend', e => {
-    const { logIndex, newText, imageUrls, files, attachments } = e.detail;
-    editAndResend(logIndex, newText, imageUrls, files, attachments);
+    const { logIndex, newText, attachments } = e.detail;
+    editAndResend(logIndex, newText, attachments).catch(err => showToast(err.message));
   });
 
   // Regenerate — dispatched from renderer when user clicks regenerate
   document.getElementById('messages').addEventListener('chat:regenerate', e => {
-    regenerateFrom(e.detail.logIndex);
+    regenerateFrom(e.detail.logIndex).catch(err => showToast(err.message));
   });
 
   // Branch switching — dispatched from message footers when alternatives exist.
   document.getElementById('messages').addEventListener('chat:switch-branch', e => {
-    switchBranch(e.detail.logIndex, e.detail.variantIndex, persistConversationFor);
+    switchBranch(e.detail.logIndex, e.detail.variantIndex, persistConversationFor).catch(err => showToast(err.message));
   });
 
   // Initialize send button state

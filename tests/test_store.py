@@ -374,14 +374,15 @@ def test_active_history_protection_uses_current_database_state(tmp_virtus):
     assert saved["active_stream_id"] == "stream-1"
 
 
-def test_future_schema_is_rejected_without_changing_data(tmp_virtus):
+@pytest.mark.parametrize("version", [1, 999])
+def test_unsupported_schema_is_rejected_without_changing_data(tmp_virtus, version):
     conversation = store.create()
     with _database() as connection:
-        connection.execute("PRAGMA user_version=999")
+        connection.execute(f"PRAGMA user_version={version}")
     with pytest.raises(RuntimeError, match="Unsupported conversation database version"):
         store.create("Must not write")
     with _database() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 999
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == version
         assert connection.execute("SELECT id FROM conversations").fetchall() == [(conversation["id"],)]
 
 
@@ -403,17 +404,3 @@ print(json.dumps({'folder': store.list_folders()[0], 'chat': chat,
              "VIRTUS_DATABASE_FILE": str(store.DATABASE_FILE)},
         capture_output=True, text=True, check=True, timeout=15)
     assert json.loads(result.stdout) == {"folder": folder, "chat": conversation, "image": make_png_bytes().hex()}
-
-
-def test_existing_sqlite_database_gets_image_table_without_changing_chats(tmp_virtus):
-    folder = store.create_folder("Project")
-    conversation = store.create("Saved", folder["id"])
-    with _database() as connection:
-        connection.execute("DROP TABLE images")
-        connection.execute("PRAGMA user_version=1")
-    assert store.load(conversation["id"]) == conversation
-    assert store.get_folder(folder["id"]) == folder
-    ref = store.save_image(conversation["id"], make_png_bytes(), "image/png")
-    assert store.get_image(conversation["id"], ref)["data"] == make_png_bytes()
-    with _database() as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)

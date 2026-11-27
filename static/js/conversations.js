@@ -21,6 +21,7 @@ let folderEditorBound = false;
 let folderEditorVersion = 0;
 let folderEditorBusy = false;
 let expandedFolderIds = null;
+const pendingHistorySaves = new Map();
 
 // ── Sidebar list ──────────────────────────────────────────────────────────────
 
@@ -444,6 +445,8 @@ function applyConversationData(id, data, { render = true } = {}) {
 
 export async function openConversation(id) {
   const requestId = ++navigationId;
+  const pendingSave = waitForHistorySave(id);
+  if (pendingSave) await pendingSave.catch(() => {});
   const data = await api.get(`/api/conversations/${id}`);
   if (requestId !== navigationId) return;
   if (data.error) throw new Error(data.error);
@@ -573,18 +576,38 @@ export function deleteConversation(convId) {
   }, { once: true });
 }
 
+export function waitForHistorySave(convId) {
+  return pendingHistorySaves.get(convId);
+}
+
 export async function persistConversationFor(convId, { title, messages, displayLog }) {
   if (!convId) return;
-  if ((messages !== undefined || displayLog !== undefined) && state.pendingHistoryReloads?.has(convId)) {
+  const savesHistory = messages !== undefined || displayLog !== undefined;
+  if (savesHistory && state.pendingHistoryReloads?.has(convId)) {
     throw new Error('History recovery is incomplete. Reopen this chat before saving changes.');
   }
 
   const payload = {};
   if (title !== undefined) payload.title = title || 'Untitled';
-  if (messages !== undefined) payload.messages = messages || [];
-  if (displayLog !== undefined) payload.displayLog = displayLog || [];
+  if (messages !== undefined) payload.messages = messages?.slice() || [];
+  if (displayLog !== undefined) payload.displayLog = displayLog?.slice() || [];
 
-  await api.put(`/api/conversations/${convId}`, payload);
+  const save = async () => {
+    const data = await api.put(`/api/conversations/${convId}`, payload);
+    if (savesHistory && data.error) throw new Error(data.error);
+  };
+  if (savesHistory) {
+    const previous = waitForHistorySave(convId);
+    const writing = previous ? previous.catch(() => {}).then(save) : save();
+    pendingHistorySaves.set(convId, writing);
+    try {
+      await writing;
+    } finally {
+      if (waitForHistorySave(convId) === writing) pendingHistorySaves.delete(convId);
+    }
+  } else {
+    await save();
+  }
 
   if (payload.title) updateConversationListTitle(convId, payload.title);
 }

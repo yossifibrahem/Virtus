@@ -5,16 +5,7 @@ import { applyMarkdown } from './markdown.js';
 import { escapeHtml, formatBytes, fileExtensionLabel } from './format.js';
 
 export function normalizeContentAttachments(content = {}) {
-  if (!content || typeof content !== 'object' || Array.isArray(content)) return [];
-  if (Array.isArray(content.attachments)) {
-    return content.attachments
-      .map(entry => entry?.kind ? entry : null)
-      .filter(Boolean);
-  }
-  return [
-    ...(Array.isArray(content.files) ? content.files.map(file => ({ kind: 'file', ...file })) : []),
-    ...(Array.isArray(content.imageUrls) ? content.imageUrls.map(url => ({ kind: 'image', url })) : []),
-  ];
+  return Array.isArray(content?.attachments) ? content.attachments.filter(entry => entry?.kind) : [];
 }
 
 export function createAttachmentsGrid(content, { className = '', edit = false } = {}) {
@@ -67,14 +58,11 @@ export function renderAttachmentCard(attachment, { edit = false } = {}) {
 }
 
 export function getRawText(content) {
-  if (typeof content === 'string') return content;
-  if (content && typeof content === 'object' && !Array.isArray(content)) return content.text || '';
-  if (Array.isArray(content)) return content.filter(p => p.type === 'text').map(p => p.text).join('\n');
-  return '';
+  return typeof content === 'string' ? content : content?.text || '';
 }
 
 export function appendContentParts(contentEl, content, { includeAttachments = true } = {}) {
-  if (content && typeof content === 'object' && !Array.isArray(content) && ('attachments' in content || 'imageUrls' in content || 'files' in content)) {
+  if (Array.isArray(content?.attachments)) {
     const attachmentsWrap = includeAttachments ? createAttachmentsGrid(content) : null;
     if (attachmentsWrap) contentEl.appendChild(attachmentsWrap);
 
@@ -86,12 +74,5 @@ export function appendContentParts(contentEl, content, { includeAttachments = tr
     return;
   }
 
-  if (typeof content === 'string') {
-    applyMarkdown(contentEl, content);
-    return;
-  }
-
-  if (!Array.isArray(content)) return;
-  const textParts = content.filter(p => p.type === 'text').map(p => p.text).join('\n');
-  applyMarkdown(contentEl, textParts);
+  if (typeof content === 'string') applyMarkdown(contentEl, content);
 }

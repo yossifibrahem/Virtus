@@ -2,157 +2,90 @@
 
 import { state } from './state.js';
 import { renderAllMessages } from './renderer.js';
-import { assistantTurnStartIndex, branchHostIndex, logIndexToMessagesIndex as rawLogIndexToMessagesIndex } from './chat_log_utils.js';
+import { assistantTurnStartIndex, branchHostIndex, userMessageIndex } from './chat_log_utils.js';
 import { createClientId } from './ids.js';
 
-export function logIndexToMessagesIndex(logIndex, displayLog = state.displayLog) {
-  return rawLogIndexToMessagesIndex(logIndex, displayLog);
+function branchStart(turn, logIndex, kind) {
+  const assistant = kind === 'assistant';
+  const logStart = assistant ? assistantTurnStartIndex(logIndex, turn.displayLog) : logIndex;
+  const userIndex = userMessageIndex(assistant ? logStart - 1 : logStart, turn.displayLog, turn.messages);
+  return { logStart, messageStart: assistant && userIndex >= 0 ? userIndex + 1 : userIndex };
 }
 
-function clone(value) {
-  if (value === undefined) return undefined;
-  if (typeof structuredClone === 'function') return structuredClone(value);
-  return JSON.parse(JSON.stringify(value));
-}
-
-function branchLogStart(logIndex, branch, displayLog = state.displayLog) {
-  return branch?.kind === 'assistant' ? assistantTurnStartIndex(logIndex, displayLog) : logIndex;
-}
-
-function omitSelfBranch(segment = [], kind, absoluteHostIndex = null, absoluteStartIndex = 0) {
-  const next = clone(segment) || [];
-  let relativeHostIndex = Number.isInteger(absoluteHostIndex)
-    ? absoluteHostIndex - absoluteStartIndex
-    : branchHostIndex(next, kind);
-
-  if (relativeHostIndex < 0 || relativeHostIndex >= next.length) {
-    relativeHostIndex = branchHostIndex(next, kind);
+export function captureSuffix(turn, logStart, messageStart, hostLogIndex = null) {
+  const displayLog = turn.displayLog.slice(logStart);
+  if (hostLogIndex !== null) {
+    const relativeHostIndex = hostLogIndex - logStart;
+    const { branch, ...host } = displayLog[relativeHostIndex];
+    displayLog[relativeHostIndex] = host;
   }
-
-  const host = next[relativeHostIndex];
-  if (host?.branch?.kind === kind) delete host.branch;
-  return next;
-}
-
-function makeVariantFromSlices(messages, displayLog, logStart, messageStart, kind, hostLogIndex = null) {
-  return {
-    messages: clone(messages.slice(messageStart)),
-    displayLog: omitSelfBranch(displayLog.slice(logStart), kind, hostLogIndex, logStart),
-  };
-}
-
-function makeVariant(turn, logStart, messageStart, kind, hostLogIndex = null) {
-  return makeVariantFromSlices(turn.messages, turn.displayLog, logStart, messageStart, kind, hostLogIndex);
-}
-
-function findBranchHost(segment = [], kind) {
-  const hostIndex = branchHostIndex(segment, kind);
-  const host = hostIndex >= 0 ? segment[hostIndex] : null;
-  return host?.branch?.kind === kind ? host : null;
-}
-
-function putBranchOnSegment(segment = [], branch) {
-  const next = omitSelfBranch(segment, branch.kind);
-  const hostIndex = branchHostIndex(next, branch.kind);
-  if (hostIndex >= 0) next[hostIndex].branch = clone(branch);
-  return { segment: next, hostIndex };
+  return { messages: structuredClone(turn.messages.slice(messageStart)), displayLog: structuredClone(displayLog) };
 }
 
 function applyBranchToTurnSuffix(turn, logStart, messageStart, branch) {
   const activeVariant = branch.variants[branch.active];
-  const { segment: displaySegment, hostIndex } = putBranchOnSegment(activeVariant.displayLog, branch);
-  turn.displayLog.splice(logStart, turn.displayLog.length - logStart, ...displaySegment);
-  turn.messages.splice(messageStart, turn.messages.length - messageStart, ...clone(activeVariant.messages));
-  return hostIndex >= 0 ? logStart + hostIndex : -1;
+  const displaySegment = structuredClone(activeVariant.displayLog);
+  const hostIndex = branchHostIndex(displaySegment, branch.kind);
+  if (hostIndex < 0) return false;
+
+  displaySegment[hostIndex].branch = branch;
+  const messages = turn.messages.slice(0, messageStart).concat(structuredClone(activeVariant.messages));
+  turn.displayLog = turn.displayLog.slice(0, logStart).concat(displaySegment);
+  turn.messages = messages;
+  return true;
 }
 
-function makeBranch(kind, oldSegment, newSegment, existingBranch = null) {
-  const existing = existingBranch || findBranchHost(oldSegment.displayLog, kind)?.branch;
-  const variants = existing?.variants?.length ? clone(existing.variants) : [clone(oldSegment)];
-  const active = Number.isInteger(existing?.active) ? existing.active : 0;
+export function syncVisibleBranches(turn = state) {
+  // Update children before parents so parent suffix snapshots keep nested branch state.
+  for (let logIndex = turn.displayLog.length - 1; logIndex >= 0; logIndex--) {
+    const host = turn.displayLog[logIndex];
+    const branch = host?.branch;
+    if (!branch || !Array.isArray(branch.variants)) continue;
 
-  if (existing) variants[active] = clone(oldSegment);
-  variants.push(clone(newSegment));
+    const active = branch.active;
+    if (!Number.isInteger(active) || !branch.variants[active]) continue;
 
-  return {
-    id: existing?.id || createClientId('branch'),
+    const { logStart, messageStart } = branchStart(turn, logIndex, branch.kind);
+    if (messageStart < 0) continue;
+    const variants = branch.variants.slice();
+    variants[active] = captureSuffix(turn, logStart, messageStart, logIndex);
+    turn.displayLog[logIndex] = { ...host, branch: { ...branch, active, variants } };
+  }
+}
+
+export function attachBranch(turn, kind, logStart, messageStart, oldSegment, existingBranch) {
+  const offset = branchHostIndex(turn.displayLog.slice(logStart), kind);
+  if (offset < 0) return false;
+
+  const variants = existingBranch ? existingBranch.variants.slice() : [];
+  variants[existingBranch ? existingBranch.active : 0] = oldSegment;
+  variants.push(captureSuffix(turn, logStart, messageStart));
+  const branch = {
+    id: existingBranch ? existingBranch.id : createClientId('branch'),
     kind,
     active: variants.length - 1,
     variants,
   };
-}
-
-export function syncVisibleBranches() {
-  const branchHosts = [];
-  state.displayLog.forEach((entry, logIndex) => {
-    if (entry?.branch?.kind && Array.isArray(entry.branch.variants)) {
-      branchHosts.push({ logIndex, branch: entry.branch });
-    }
-  });
-
-  // Update children before parents so parent suffix snapshots keep nested branch state.
-  for (let i = branchHosts.length - 1; i >= 0; i--) {
-    const { logIndex } = branchHosts[i];
-    const host = state.displayLog[logIndex];
-    const branch = host?.branch;
-    if (!branch || !Array.isArray(branch.variants)) continue;
-
-    const active = Number.isInteger(branch.active) ? branch.active : 0;
-    if (active < 0 || active >= branch.variants.length) continue;
-
-    const logStart = branchLogStart(logIndex, branch);
-    const messageStart = logIndexToMessagesIndex(logStart);
-    const nextBranch = clone(branch);
-    nextBranch.variants[active] = makeVariantFromSlices(
-      state.messages,
-      state.displayLog,
-      logStart,
-      messageStart,
-      nextBranch.kind,
-      logIndex,
-    );
-    host.branch = nextBranch;
-  }
-}
-
-export function captureSuffix(turn, logStart, messageStart, kind, hostLogIndex = null) {
-  return makeVariant(turn, logStart, messageStart, kind, hostLogIndex);
-}
-
-export function attachUserBranch(turn, logStart, messageStart, oldSegment, existingBranch = null) {
-  const newSegment = makeVariant(turn, logStart, messageStart, 'user', logStart);
-  const branch = makeBranch('user', oldSegment, newSegment, existingBranch);
-  return applyBranchToTurnSuffix(turn, logStart, messageStart, branch);
-}
-
-export function attachAssistantBranch(turn, logStart, messageStart, oldSegment, hostLogIndex = null, existingBranch = null) {
-  const newSegment = makeVariant(turn, logStart, messageStart, 'assistant', hostLogIndex);
-  const branch = makeBranch('assistant', oldSegment, newSegment, existingBranch);
-  return applyBranchToTurnSuffix(turn, logStart, messageStart, branch);
+  const hostIndex = logStart + offset;
+  turn.displayLog[hostIndex] = { ...turn.displayLog[hostIndex], branch };
+  return true;
 }
 
 export async function switchBranch(logIndex, variantIndex, persistConversationFor) {
+  if (!state.convId || state.isStreaming || state.pendingHistoryReloads?.has(state.convId)) return;
+
+  const branch = state.displayLog[logIndex]?.branch;
+  if (!branch || !Array.isArray(branch.variants) || !branch.variants[branch.active]) return;
+  if (!Number.isInteger(variantIndex) || !branch.variants[variantIndex] || variantIndex === branch.active) return;
+
+  const { logStart, messageStart } = branchStart(state, logIndex, branch.kind);
+  if (messageStart < 0) return;
+
   syncVisibleBranches();
-
-  const host = state.displayLog[logIndex];
-  const branch = host?.branch;
-  if (!branch || !Array.isArray(branch.variants)) return;
-  if (variantIndex < 0 || variantIndex >= branch.variants.length || variantIndex === branch.active) return;
-
-  const logStart = branchLogStart(logIndex, branch);
-  const messageStart = logIndexToMessagesIndex(logStart);
-  const nextBranch = { ...clone(branch), active: variantIndex };
-  const activeVariant = nextBranch.variants[variantIndex];
-  const { segment: displaySegment } = putBranchOnSegment(activeVariant.displayLog, nextBranch);
-
-  state.displayLog.splice(logStart, state.displayLog.length - logStart, ...displaySegment);
-  state.messages.splice(messageStart, state.messages.length - messageStart, ...clone(activeVariant.messages));
+  const nextBranch = { ...state.displayLog[logIndex].branch, active: variantIndex };
+  if (!applyBranchToTurnSuffix(state, logStart, messageStart, nextBranch)) return;
+  syncVisibleBranches();
   renderAllMessages(state.displayLog);
 
-  if (state.convId) {
-    await persistConversationFor(state.convId, {
-      messages: state.messages,
-      displayLog: state.displayLog,
-    });
-  }
+  await persistConversationFor(state.convId, { messages: state.messages, displayLog: state.displayLog });
 }

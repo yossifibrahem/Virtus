@@ -11,7 +11,7 @@ import {
   createToolStrip, toolStripFinalize, toolStripSetApproval, toolStripSetRunning,
 } from './renderer.js';
 import { applyMarkdown } from './markdown.js';
-import { persistConversationFor, createNewConversation } from './conversations.js';
+import { persistConversationFor, createNewConversation, waitForHistorySave } from './conversations.js';
 import { refreshFilePanel } from './file_panel.js';
 import { escapeHtml } from './format.js';
 import { readResponseError, readSSEStream } from './stream_consumer.js';
@@ -188,7 +188,10 @@ function reattachRuntime(runtime) {
 
 export function reattachActiveTurn(convId) {
   const runtime = activeTurns.get(convId);
-  return reattachRuntime(runtime);
+  if (!reattachRuntime(runtime)) return false;
+  state.streamId = runtime.streamId;
+  setStreaming(true);
+  return true;
 }
 
 async function attachServerStream(convId, streamId, data = {}) {
@@ -197,12 +200,7 @@ async function attachServerStream(convId, streamId, data = {}) {
   if (existingRuntime) {
     existingRuntime.streamId ||= streamId;
     existingRuntime.ctx.streamId ||= streamId;
-    const attached = reattachActiveTurn(convId);
-    if (attached) {
-      state.streamId = existingRuntime.streamId;
-      setStreaming(true);
-    }
-    return attached;
+    return reattachActiveTurn(convId);
   }
 
   const turn = {
@@ -379,6 +377,7 @@ function finalizeAssistantAnswer(ctx, messages = null, displayLog = null) {
   if (Array.isArray(messages)) ctx.turn.messages = messages;
   if (Array.isArray(displayLog)) ctx.turn.displayLog = displayLog;
   if (Array.isArray(messages) && Array.isArray(displayLog)) {
+    ctx.historySaved = true;
     ctx.turn.historyRecoveryPending = false;
     pendingHistoryReloads.delete(ctx.turn.convId);
   }
@@ -407,7 +406,7 @@ function finalizeAssistantAnswer(ctx, messages = null, displayLog = null) {
   }
 }
 
-async function runAssistantTurnAndPersist(turn) {
+async function runAssistantTurnAndPersist(turn, saveBranch = null) {
   if (isTurnVisible(turn)) setStreaming(true);
   let ctx = null;
 
@@ -415,6 +414,11 @@ async function runAssistantTurnAndPersist(turn) {
     ctx = await runChatLoop(turn);
     requireRecoveredHistory(turn.convId, turn);
     if (isCurrentStreamContext(turn, ctx)) syncFinalAssistantFooter(turn, ctx);
+    if (saveBranch) await saveBranch(ctx.historySaved);
+    if (ctx.errorMessage && isTurnVisible(turn)) {
+      if (saveBranch) showToast(ctx.errorMessage);
+      else appendAssistantStatus(ctx.errorMessage);
+    }
   } finally {
     finishAssistantTurn(turn, ctx);
   }
@@ -608,6 +612,7 @@ async function runChatLoop(turn) {
 
   try {
     ctx.abortController = new AbortController();
+    await waitForHistorySave(turn.convId);
 
     const payload = {
       model:     state.model || 'gpt-4o',
@@ -648,7 +653,7 @@ async function runChatLoop(turn) {
       syncVisibleTurn(turn);
       if (ctx.isVisible()) renderAllMessages(turn.displayLog);
     }
-    if (ctx.isVisible()) appendAssistantStatus(`Network error: ${err.message}`);
+    ctx.errorMessage = `Network error: ${err.message}`;
   }
 
   return ctx;
@@ -656,9 +661,9 @@ async function runChatLoop(turn) {
 
 // Edit/resend and regenerate flows live in chat_edit.js.
 
-export async function editAndResend(logIndex, newText, imageUrls = [], files = [], attachments = null) {
+export async function editAndResend(logIndex, newText, attachments) {
   requireRecoveredHistory(state.convId);
-  return editAndResendImpl(logIndex, newText, imageUrls, files, attachments, chatFlowDeps());
+  return editAndResendImpl(logIndex, newText, attachments, chatFlowDeps());
 }
 
 export async function regenerateFrom(logIndex) {

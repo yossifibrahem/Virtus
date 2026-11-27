@@ -23,13 +23,6 @@ _IMAGE_TYPES = {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}
 _HISTORY_KEYS = ("messages", "displayLog")
 _SCHEMA_VERSION = 2
 _schema_lock = threading.Lock()
-_IMAGES_SCHEMA = """CREATE TABLE images (
-    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    id TEXT NOT NULL,
-    mime_type TEXT NOT NULL,
-    data BLOB NOT NULL,
-    PRIMARY KEY (conversation_id, id)
-) WITHOUT ROWID"""
 _SCHEMA = (
     """CREATE TABLE folders (
         id TEXT PRIMARY KEY NOT NULL,
@@ -57,7 +50,13 @@ _SCHEMA = (
         payload TEXT NOT NULL,
         PRIMARY KEY (conversation_id, kind, position)
     ) WITHOUT ROWID""",
-    _IMAGES_SCHEMA,
+    """CREATE TABLE images (
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (conversation_id, id)
+    ) WITHOUT ROWID""",
 )
 
 
@@ -65,7 +64,7 @@ def _initialize(connection: sqlite3.Connection) -> None:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version == _SCHEMA_VERSION:
         return
-    if version not in (0, 1):
+    if version != 0:
         raise RuntimeError(f"Unsupported conversation database version: {version}")
     with _schema_lock:
         # WAL is persistent and is set outside the schema transaction. It lets
@@ -76,11 +75,9 @@ def _initialize(connection: sqlite3.Connection) -> None:
         if version == 0:
             for statement in _SCHEMA:
                 connection.execute(statement)
-        elif version == 1:
-            connection.execute(_IMAGES_SCHEMA)
+            connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
         elif version != _SCHEMA_VERSION:
             raise RuntimeError(f"Unsupported conversation database version: {version}")
-        connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
         connection.commit()
 
 
