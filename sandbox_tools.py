@@ -44,9 +44,10 @@ def read_bytes(path, limit):
 def selection(value, default, maximum):
     if value is None:
         return 1, default
-    if not isinstance(value, str) or not re.fullmatch(r'[1-9][0-9]*:[1-9][0-9]*', value):
-        raise ValueError('range must be inclusive start:end, starting at 1')
-    start, end = map(int, value.split(':'))
+    match = re.fullmatch(r'([1-9][0-9]*)[:-]([1-9][0-9]*)', value) if isinstance(value, str) else None
+    if not match:
+        raise ValueError('range must be inclusive start:end or start-end, starting at 1')
+    start, end = map(int, match.groups())
     if end < start or end - start + 1 > maximum or end > 10000000:
         raise ValueError(f'Invalid range; select at most {maximum} items')
     return start, end

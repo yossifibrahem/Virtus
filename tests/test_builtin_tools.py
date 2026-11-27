@@ -76,10 +76,11 @@ def test_line_truncation_requires_omitted_text(tmp_path, monkeypatch, ending, le
     assert result == expected
 
 
-def test_ranges_and_long_lines(tmp_path):
+@pytest.mark.parametrize('range_value', ['20:21', '20-21'])
+def test_ranges_and_long_lines(tmp_path, range_value):
     path = tmp_path / 'text'
     path.write_text(''.join(f'line {n}\n' for n in range(1, 501)))
-    result = worker.view(path, '20:21')['text']
+    result = worker.execute('view', {'path': str(path), 'range': range_value})['text']
     assert result.startswith('20: line 20\n21: line 21')
     assert '22:221' in result
     assert '201:400' in worker.view(path)['text']
@@ -88,7 +89,7 @@ def test_ranges_and_long_lines(tmp_path):
     assert worker.view(path, '2:2')['text'] == '2: last'
 
 
-@pytest.mark.parametrize('value', ['0:2', '2:1', '1:201', '1', 'a:b', True])
+@pytest.mark.parametrize('value', ['0:2', '2:1', '1:201', '1', 'a:b', True, '2-1', '1-201', '1--2'])
 def test_invalid_ranges(value, tmp_path):
     path = tmp_path / 'a'; path.write_text('a')
     with pytest.raises(ValueError):

@@ -45,7 +45,7 @@ Every chat has four server-provided tools, even with no MCP servers configured:
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `bash` | `command`, optional `timeout` (1–600 seconds; default 120) | Combined command output and exit status, bounded to 32 KiB. |
-| `view` | `path`, optional `range` (`start:end`, inclusive and one-based) | Text lines, directory listing, image, PDF pages, or notebook cells. |
+| `view` | `path`, optional `range` (`start:end` or `start-end`, inclusive and one-based) | Text lines, directory listing, image, PDF pages, or notebook cells. |
 | `write` | `path`, `content` | Creates parents and writes UTF-8 text, including empty files. |
 | `edit` | `path`, `old_text`, `new_text`, optional `replace_all` | Exact replacement; ambiguous matches fail unless explicitly replacing all. |
 

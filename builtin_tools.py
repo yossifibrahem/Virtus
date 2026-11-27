@@ -73,9 +73,10 @@ SCHEMAS = [
             'path': dict(CONTAINER_PATH),
             'range': {
                 'type': 'string',
-                'description': 'Inclusive, 1-based start:end, e.g. 20:40. Text: up to 200 lines, default 1:200. PDF: up to 5 pages, default 1:1. '
+                'description': 'Inclusive, 1-based start:end or start-end, e.g. 20:40 or 20-40. '
+                               'Text: up to 200 lines, default 1:200. PDF: up to 5 pages, default 1:1. '
                                'Notebook: up to 200 cells, default 1:20. End must be at least start and at most 10000000. Omit for images and directories.',
-                'pattern': '^[1-9][0-9]*:[1-9][0-9]*$',
+                'pattern': '^[1-9][0-9]*[:-][1-9][0-9]*$',
             },
         },
         ['path'],
