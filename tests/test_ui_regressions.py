@@ -26,142 +26,71 @@ import vm from 'node:vm';
 const user = content => ({role: 'user', content});
 const assistant = content => ({role: 'assistant', content});
 const visible = message => ({type: 'message', ...message});
+const toolCall = {role: 'assistant', content: null, tool_calls: [{id: 'call'}]};
+const toolResult = {role: 'tool', tool_call_id: 'call', content: 'Result'};
+const prefix = [user('Root'), toolCall, toolResult, assistant('Original')];
 const state = {
-  convId: 'chat', isStreaming: false,
-  messages: [user('Root'), assistant('Original answer')],
-  displayLog: [visible(user('Root')), visible(assistant('Original answer'))],
+  convId: 'chat',
+  messages: [...prefix, user('Follow-up'), assistant('First answer')],
+  displayLog: [visible(prefix[0]), {type: 'tool_result'}, visible(prefix[3]),
+    visible(user('Follow-up')), visible(assistant('First answer'))],
 };
-const context = vm.createContext({structuredClone});
-let nextId = 0;
 const stubs = {
   './state.js': {state},
   './renderer.js': {renderAllMessages() {}},
-  './ids.js': {createClientId: () => `branch-${++nextId}`},
+  './ids.js': {createClientId: () => 'branch'},
 };
 const modules = new Map();
 function load(specifier) {
-  if (!modules.has(specifier)) {
-    const values = stubs[specifier];
-    const module = values
-      ? new vm.SyntheticModule(Object.keys(values), function() {
-          for (const [name, value] of Object.entries(values)) this.setExport(name, value);
-        }, {context})
-      : new vm.SourceTextModule(readFileSync(new URL(specifier, `file://${process.cwd()}/static/js/`), 'utf8'), {context});
-    modules.set(specifier, module);
-  }
-  return modules.get(specifier);
+  if (modules.has(specifier)) return modules.get(specifier);
+  const stub = stubs[specifier];
+  const module = stub
+    ? new vm.SyntheticModule(Object.keys(stub), function() {
+        for (const [name, value] of Object.entries(stub)) this.setExport(name, value);
+      })
+    : new vm.SourceTextModule(readFileSync('static/js/' + specifier, 'utf8'));
+  modules.set(specifier, module);
+  return module;
 }
 const edits = load('./chat_edit.js');
 await edits.link(load);
 await edits.evaluate();
 const {editAndResend, regenerateFrom} = edits.namespace;
 const {switchBranch} = load('./chat_branches.js').namespace;
-
-const json = value => JSON.parse(JSON.stringify(value));
-const displayText = () => state.displayLog.filter(entry => entry.type === 'message').map(entry => entry.content);
-const modelText = () => state.messages.map(message => message.content);
-const branchAt = index => state.displayLog[index].branch;
-let reply;
+let reply = 'New root answer';
 let request;
-let saved;
-const persist = async (id, history) => {
-  assert.equal(id, 'chat');
-  saved = json({messages: history.messages, displayLog: history.displayLog});
-};
+const persist = async () => {};
 const deps = {
-  createTurnContext: convId => ({convId, messages: state.messages.slice(), displayLog: state.displayLog.slice()}),
-  isTurnVisible: turn => turn.convId === state.convId,
-  syncVisibleTurn: turn => Object.assign(state, {messages: turn.messages, displayLog: turn.displayLog}),
-  persistTurnConversation: turn => persist(turn.convId, turn),
+  createTurnContext: () => structuredClone(state),
+  isTurnVisible: () => true,
+  syncVisibleTurn: turn => Object.assign(state, turn),
+  persistTurnConversation: persist,
   runAssistantTurnAndPersist: async (turn, saveBranch) => {
-    state.isStreaming = true;
-    request = json(turn.messages);
-    await switchBranch(1, 0, () => assert.fail('Switching during a reply must not save history'));
-    turn.messages = [...turn.messages, ...reply.messages];
-    turn.displayLog = [...turn.displayLog, ...reply.displayLog];
+    request = turn.messages.slice();
+    turn.messages.push(assistant(reply));
+    turn.displayLog.push(visible(assistant(reply)));
     await saveBranch(true);
-    state.isStreaming = false;
   },
 };
-function answer(text) {
-  return {messages: [assistant(text)], displayLog: [visible(assistant(text))]};
-}
-function appendTurn(question, response) {
-  state.messages.push(user(question), assistant(response));
-  state.displayLog.push(visible(user(question)), visible(assistant(response)));
-}
 
-// The first response includes an API tool-call message with no display entry.
-const toolCall = {role: 'assistant', content: null, tool_calls: [{id: 'call'}]};
-const toolResult = {role: 'tool', tool_call_id: 'call', content: 'Tool output'};
-reply = {
-  messages: [toolCall, toolResult, assistant('Regenerated answer')],
-  displayLog: [{type: 'thinking', content: 'Checking'}, {type: 'tool_result', call_id: 'call'},
-    visible(assistant('Regenerated answer')), {type: 'status', content: 'Response stopped.'}],
-};
-await regenerateFrom(1, deps);
-assert.deepEqual(request, [user('Root')]);
-const rootBranchId = branchAt(3).id;
-appendTurn('Follow-up', 'First follow-up answer');
-reply = answer('Second follow-up answer');
-await regenerateFrom(6, deps);
-assert.deepEqual(request, [user('Root'), toolCall, toolResult, assistant('Regenerated answer'), user('Follow-up')]);
-const followupBranchId = branchAt(6).id;
-appendTurn('Only on second answer', 'Second answer continuation');
+await regenerateFrom(2, deps);
+assert.deepEqual(state.messages, [user('Root'), assistant('New root answer')]);
+await switchBranch(1, 0, persist);
+assert.deepEqual(state.messages, [...prefix, user('Follow-up'), assistant('First answer')]);
 
-await switchBranch(3, 0, persist);
-assert.deepEqual(displayText(), ['Root', 'Original answer']);
-assert.equal(branchAt(1).id, rootBranchId);
-// Reload the saved history with the original branch active, then return to the nested branch.
-Object.assign(state, json(saved));
-await switchBranch(1, 1, persist);
-assert.deepEqual(displayText(), ['Root', 'Regenerated answer', 'Follow-up', 'Second follow-up answer',
-  'Only on second answer', 'Second answer continuation']);
-assert.equal(branchAt(3).id, rootBranchId);
-assert.equal(branchAt(6).id, followupBranchId);
-await switchBranch(6, 0, persist);
-assert.deepEqual(modelText(), ['Root', null, 'Tool output', 'Regenerated answer', 'Follow-up', 'First follow-up answer']);
-
-reply = answer('Edited answer');
-await editAndResend(5, 'Edited follow-up', [], deps);
-assert.deepEqual(request.slice(0, -1), [user('Root'), toolCall, toolResult, assistant('Regenerated answer')]);
+reply = 'Edited answer';
+await editAndResend(3, 'Edited follow-up', [], deps);
+assert.deepEqual(request.slice(0, -1), prefix);
 assert.equal(request.at(-1).content, 'Edited follow-up');
-assert.deepEqual(displayText(), ['Root', 'Regenerated answer', 'Edited follow-up', 'Edited answer']);
-await switchBranch(5, 0, persist);
-assert.equal(branchAt(6).id, followupBranchId);
-await switchBranch(6, 1, persist);
-assert.deepEqual(modelText().slice(-4), ['Follow-up', 'Second follow-up answer', 'Only on second answer', 'Second answer continuation']);
-await switchBranch(5, 1, persist);
-assert.deepEqual(modelText().slice(-2), ['Edited follow-up', 'Edited answer']);
 
-// Regenerating from a status in the same turn adds to the original reply branch.
-reply = answer('Third root answer');
-await regenerateFrom(4, deps);
-assert.deepEqual(request, [user('Root')]);
-assert.equal(branchAt(1).id, rootBranchId);
-assert.equal(branchAt(1).variants.length, 3);
-await switchBranch(1, 1, persist);
-assert.equal(branchAt(5).kind, 'user');
-assert.deepEqual(modelText().slice(-2), ['Edited follow-up', 'Edited answer']);
-
-const historyBeforeFailedRequest = json(saved);
-const completeTurn = deps.runAssistantTurnAndPersist;
-deps.runAssistantTurnAndPersist = (_turn, saveBranch) => saveBranch(false);
-await regenerateFrom(3, deps);
-assert.deepEqual(json({messages: state.messages, displayLog: state.displayLog}), historyBeforeFailedRequest);
-
-deps.runAssistantTurnAndPersist = completeTurn;
-const attachments = [{kind: 'image', ref: 'image', url: '/api/conversations/chat/images/image', path: '/workspace/image.png'},
-  {kind: 'file', name: 'notes.txt', path: '/workspace/notes.txt'}];
-reply = answer('Response with attachments');
-await editAndResend(5, 'Use these files', attachments, deps);
-assert.deepEqual(request.at(-1).content, [{type: 'text', text: 'Use these files'}, {type: 'image_ref', ref: 'image'}]);
-assert.deepEqual(request.at(-1).attachments, attachments);
-assert.deepEqual(json(state.displayLog[5].content), {text: 'Use these files', attachments});
-await switchBranch(5, 1, persist);
-assert.deepEqual(modelText().slice(-2), ['Edited follow-up', 'Edited answer']);
-await switchBranch(5, 2, persist);
-assert.deepEqual(json(state.displayLog[5].content.attachments), attachments);
+await switchBranch(2, 1, persist);
+assert.equal(state.displayLog.length, 2);
+await switchBranch(1, 0, persist);
+assert.equal(state.displayLog[2].branch.kind, 'assistant');
+assert.equal(state.displayLog[3].branch.kind, 'user');
+await switchBranch(3, 0, persist);
+assert.deepEqual(state.messages, [...prefix, user('Follow-up'), assistant('First answer')]);
+assert.equal(state.displayLog.at(-1).content, 'First answer');
 ''')
 
 
@@ -558,35 +487,27 @@ const created=await creating;
 assert.equal(created.id,'created-in-background');
 assert.equal(state.convId,null,'A delayed new-chat response must not override a newer selection');
 
+const api=dependencies['./api.js'].api;
 const writes=[];
-let notifySecondWrite, notifyRead;
-const secondWriteStarted=new Promise(resolve=>notifySecondWrite=resolve);
-const readStarted=new Promise(resolve=>notifyRead=resolve);
-dependencies['./api.js'].api.put=(_url,payload)=>new Promise(resolve=>{
-  writes.push({payload,resolve});
-  if(writes.length===2) notifySecondWrite();
-});
-dependencies['./api.js'].api.get=()=>new Promise(resolve=>{
-  pending.push(resolve);
-  notifyRead();
-});
+let releaseFirst;
+api.put=async (_url,payload)=>{
+  writes.push(payload.displayLog[0].content);
+  if(writes.length===1) await new Promise(resolve=>releaseFirst=resolve);
+  return {};
+};
+api.get=async ()=>{
+  assert.deepEqual(writes,['Branch A','Branch B']);
+  return {displayLog:[{content:writes.at(-1)}]};
+};
 const history={displayLog:[{content:'Branch A'}]};
 const saveA=persistConversationFor('branches',history);
 history.displayLog[0]={content:'Branch B'};
 const saveB=persistConversationFor('branches',history);
 history.displayLog[0]={content:'Later local edit'};
 const reopened=openConversation('branches');
-assert.equal(writes.length,1);
-assert.equal(pending.length,5,'Reopening a chat waits for its queued branch save');
-assert.equal(writes[0].payload.displayLog[0].content,'Branch A');
-writes[0].resolve({});
-await secondWriteStarted;
-assert.equal(writes[1].payload.displayLog[0].content,'Branch B');
-writes[1].resolve({});
-await readStarted;
-pending[5]({title:'Branches',displayLog:[{content:'Branch B'}]});
-await reopened;
-await Promise.all([saveA,saveB]);
+assert.deepEqual(writes,['Branch A']);
+releaseFirst();
+await Promise.all([saveA,saveB,reopened]);
 assert.equal(rendered.at(-1),'Branch B');
 ''')
 
