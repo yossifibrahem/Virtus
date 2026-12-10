@@ -404,19 +404,11 @@ def test_shared_source_preserves_lines_escapes_and_bounds_large_previews():
     run_node(r'''
 import assert from 'node:assert/strict';
 import {renderSource} from './static/js/source_view.js';
-import view from './static/js/native_tools/view.js';
 const raw = '<script>\r\n\tvalue & "text"\r\n\r\n';
-const numbered = '1: <script>\n2: \tvalue & "text"\n3: \n';
-assert.equal(renderSource(raw), renderSource(numbered, {numbered: true}));
+assert.equal((renderSource(raw).match(/class="source-line"/g) || []).length, 3);
 assert(!renderSource(raw).includes('<script>'));
 assert(renderSource(raw).includes('&lt;script&gt;'));
 assert.equal((renderSource('').match(/class="source-line"/g) || []).length, 1);
-const range = view.renderResult('105: <img>\n106: \n[more content]');
-assert(range.includes('>105</span>'));
-assert(range.includes('&lt;img&gt;'));
-assert(range.includes('[more content]'));
-const lines = Array.from({length: 300}, (_, i) => `${i + 1}: line ${i + 1}`).join('\n');
-assert(view.renderResult(lines).includes('line 300'), 'View must not silently discard lines after 250');
 const large = renderSource('row\n'.repeat(100000));
 assert.equal((large.match(/class="source-line"/g) || []).length, 2000);
 assert(large.includes('Preview shortened'));

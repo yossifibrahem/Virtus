@@ -41,7 +41,7 @@ same Flask application with Waitress and open the default browser. macOS uses
 | [chat_turn_service.py](../chat_turn_service.py), [streaming.py](../streaming.py) | Model/tool loop, partial saves, provider streaming and SSE encoding |
 | [routes_conversations.py](../routes_conversations.py), [store.py](../store.py) | Chat/folder CRUD, runtime ownership, transactional SQLite storage |
 | [builtin_tools.py](../builtin_tools.py) | Server-owned native tool schemas, validation and dispatch |
-| [sandbox_tools.py](../sandbox_tools.py) | Container-side View, Write and Edit implementations |
+| [sandbox_tools.py](../sandbox_tools.py) | Container-side visual preview and file helpers |
 | [sandbox_runtime.py](../sandbox_runtime.py) | Shared runtime locks, bounded subprocess transport and cancellation |
 | [container_service.py](../container_service.py), [docker_cli.py](../docker_cli.py) | Docker command resolution, runtime specification, lifecycle and idle cleanup |
 | [routes_files.py](../routes_files.py), [container_files.py](../container_files.py), [sandbox_files.py](../sandbox_files.py) | File HTTP endpoints, host transport and container-side path validation |
@@ -61,7 +61,7 @@ same Flask application with Waitress and open the default browser. macOS uses
 | `static/js/app.js`, `state.js`, `api.js`, `request_security.js` | Boot sequence, shared state and HTTP/session plumbing |
 | `static/js/chat*.js`, `stream_consumer.js`, `conversation_activity.js` | Turn payloads, sends, edits, branches, attachments and active-stream recovery |
 | `static/js/conversations.js` | Chat/folder navigation and persistence |
-| `static/js/renderer*.js`, `native_tools/`, `tool_adapters/` | Messages, thinking, tool results and tool-specific presentation |
+| `static/js/renderer*.js`, `tool_adapters/` | Messages, thinking, tool results and tool-specific presentation |
 | `static/js/file_panel.js`, `pdf_preview.js`, `source_view.js` | Workspace browsing and document/source previews |
 | `static/js/settings.js`, `mcp.js`, `memory_settings.js`, `customization.js` | Provider, tool, memory and appearance controls |
 | `static/js/app_policy.js`, `chat_payloads.js` | App guidance and model-message construction |
@@ -227,24 +227,22 @@ state from overwriting recovered data.
 
 ## Native tools and file transport
 
-The server owns `bash`, `view`, `write` and `edit` schemas; `update_memory` is added
-when memory is enabled. These names are reserved against MCP collisions. Native
-tools execute automatically within the request; MCP approval settings are separate.
+The server exposes the default Pi coding tools through Virtus’s Python sandbox
+worker. The tool request and return appear as escaped JSON in chat.
+`update_memory` is available when global memory is enabled. Native
+tool names are reserved against MCP collisions.
 
 | Tool | Contract |
 | --- | --- |
-| `bash` | Fresh noninteractive Bash at `/workspace`; 120-second default and 600-second maximum timeout; output capped at 32 KiB |
-| `view` | Container paths; text up to 200 lines/32 KiB, two-level directory listings up to 200 entries, images, up to five PDF pages, or saved notebook cells without execution |
-| `write` | Create or overwrite UTF-8 text and parent directories, up to 1 MiB |
-| `edit` | Exact replacement in a file up to 1 MiB; one match unless `replace_all=true`, with a fingerprint check before replacement |
-| `update_memory` | Version-checked replacement of the enabled app-owned memory store |
+| `read` | Raw UTF-8 text with optional offset and line limit, or an image attachment. Text output keeps the first 2,000 lines or 50 KiB. |
+| `bash` | Fresh noninteractive Bash at `/workspace` with an optional timeout. Combined output keeps the last 2,000 lines or 50 KiB and gives the path to the full log when truncated. |
+| `edit` | Batch of unique, non-overlapping replacements against the original file. Returns a display diff and a unified patch. |
+| `write` | Create or overwrite UTF-8 text and create missing parent directories. |
+| `update_memory` | Version-checked replacement of the enabled app-owned memory store. |
 
-Relative native-tool paths start at `/workspace`; absolute paths refer to the
-container filesystem. Native tools can access other container paths and install
-packages. Bash shell state does not persist between calls. A supervisor removes
-background descendants after the shell exits. Timeout, cancellation, abnormal
-termination or retained pipes may stop the shared runtime and interrupt other
-chats in the folder; workspace files remain in the volume.
+Relative paths start at `/workspace`. Absolute paths refer to the container
+filesystem. A supervisor removes orphaned Bash descendants after execution.
+Cancellation and turn deadlines can stop the shared runtime.
 
 The file panel is confined to `/workspace`. `sandbox_files.py` resolves paths
 inside Docker, rejects traversal, escaping symlinks and special files, and bounds
@@ -254,7 +252,7 @@ operations. Explicit uploads enter `/workspace/uploads/`.
 File previews default to 512 KiB, with a 4 MiB ceiling. Listings default to 500
 entries, with a 5,000-entry ceiling. Uploads and downloads have a 50 MiB per-file
 ceiling; uploads can use a smaller configured limit. Flask's default aggregate
-request-body cap is 60 MiB. Native `view` limits and file-panel limits are separate.
+request-body cap is 60 MiB. The chat read tool has its own output limits.
 
 Uploads, downloads and PDF ranges use bounded JSON metadata followed by raw
 bytes. Visual previews use bounded JSON/base64 transport. Transfers are buffered;
@@ -399,7 +397,7 @@ Container workers are copied to `/opt/virtus/`; the default command keeps the
 container running for subsequent exec operations.
 
 `build_info.sandbox_identity()` computes a SHA-256 over `.dockerignore`,
-`Dockerfile.sandbox`, `sandbox_tools.py` and `sandbox_files.py`, including relative
+`Dockerfile.sandbox` and all container worker sources, including relative
 paths and normalized newlines. A worker or Docker build-input change requires an
 image rebuild. Desktop version, icon and documentation changes do not invalidate
 the image. Image names without an explicit tag are canonicalized to `:latest`.

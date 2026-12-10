@@ -203,7 +203,7 @@ def run_persistent_chat_turn(body: dict, cancel_event: threading.Event, stream_i
     api_messages = list(body.get("messages") or [])
     tool_meta = _tool_meta_by_name(body)
     if builtin_tools.NAMES.intersection(tool_meta):
-        publish({"type": "error", "message": "MCP tool names conflict with reserved built-in tools: bash, view, write, edit, update_memory"})
+        publish({"type": "error", "message": "MCP tool names conflict with reserved built-in tools: bash, read, write, edit, update_memory"})
         return
     tools = [t for t in body.get("tools", []) if t.get("function", {}).get("name") not in builtin_tools.NAMES]
     is_first_message = sum(m.get("role") == "user" for m in turn_messages) == 1
@@ -356,6 +356,7 @@ def run_persistent_chat_turn(body: dict, cancel_event: threading.Event, stream_i
                     args = {}
                     refs = []
                     denied = False
+                    display_result = None
                     try:
                         tool_count += 1
                         if tool_count > limits['turn_tool_limit']:
@@ -376,8 +377,10 @@ def run_persistent_chat_turn(body: dict, cancel_event: threading.Event, stream_i
                             publish({"type": "tool_running", "call_id": call_id, "name": name, "args": args})
                             if name in builtin_tools.NAMES:
                                 native_result = builtin_tools.invoke(runtime_id, name, args, cancel_event)
-                                result = native_result["text"]
-                                refs = tool_media.save(conv_id, native_result.get("images", []))
+                                if name in builtin_tools.PI_NAMES:
+                                    result, refs, display_result = tool_media.prepare_result(conv_id, native_result)
+                                else:
+                                    result = native_result["text"]
                             elif meta and session_pool:
                                 with sandbox_runtime.runtime_operation(runtime_id, cancel_event):
                                     storage_safeguards.check(runtime_id)
@@ -386,14 +389,15 @@ def run_persistent_chat_turn(body: dict, cancel_event: threading.Event, stream_i
                                 raise ValueError(f"Unknown tool {name}")
                     except Exception as exc:
                         result = f"Error: {str(exc)[:1000]}"
+                        if name in builtin_tools.PI_NAMES:
+                            display_result = builtin_tools.error_result(result)
                     result = str(result).encode()[:65536].decode('utf-8', 'ignore')
                     event = {
                         "type": "tool_result",
                         "call_id": call_id,
                         "name": name,
                         "args": args,
-                        "result": result,
-                        "media": [f"/api/conversations/{conv_id}/tool-media/{ref}" for ref in refs],
+                        "result": result if display_result is None else display_result,
                     }
                     if denied:
                         event["denied"] = True

@@ -77,6 +77,9 @@ LABEL org.opencontainers.image.title="Virtus MCP Sandbox" \
       com.virtus.sandbox.identity="${VIRTUS_SANDBOX_IDENTITY}"
 
 COPY sandbox_tools.py /opt/virtus/sandbox_tools.py
+COPY sandbox_pi_tools.py /opt/virtus/sandbox_pi_tools.py
+COPY sandbox_pi_bash.py /opt/virtus/sandbox_pi_bash.py
+COPY sandbox_pi_edit.py /opt/virtus/sandbox_pi_edit.py
 COPY sandbox_files.py /opt/virtus/sandbox_files.py
 WORKDIR /workspace
 CMD ["sleep", "infinity"]

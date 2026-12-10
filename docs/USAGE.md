@@ -44,14 +44,14 @@ Every chat has four server-provided tools, even with no MCP servers configured:
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `bash` | `command`, optional `timeout` (1–600 seconds; default 120) | Combined command output and exit status, bounded to 32 KiB. |
-| `view` | `path`, optional `range` (`start:end` or `start-end`, inclusive and one-based) | Text lines, directory listing, image, PDF pages, or notebook cells. |
-| `write` | `path`, `content` | Creates parents and writes UTF-8 text, including empty files. |
-| `edit` | `path`, `old_text`, `new_text`, optional `replace_all` | Exact replacement; ambiguous matches fail unless explicitly replacing all. |
+| `read` | `path`, optional `offset` (one-based) and `limit` | Raw text or an image attachment. Text keeps the first 2,000 lines or 50 KiB and gives a continuation offset. |
+| `bash` | `command`, optional `timeout` in seconds | Combined stdout and stderr. Long output displays the last 2,000 lines or 50 KiB and gives a path to the full log. |
+| `edit` | `path`, `edits` with `oldText` and `newText` per replacement | Applies a batch of unique, non-overlapping replacements against the original file and returns a diff. |
+| `write` | `path`, `content` | Creates parent directories and creates or overwrites a text file. |
 
-Relative paths start at `/workspace`; absolute paths are **container paths**. Text reads return at most 200 lines/32 KiB; directory reads list two levels and skip dotfiles and `node_modules`. PDF reads default to one page and allow up to five; notebooks default to 20 cells and never execute code. Images and PDF page renders require a vision-capable model. Write/Edit accept at most 1 MiB; use Bash for larger transformations.
+Relative paths start at `/workspace`. Absolute paths refer to the container filesystem. Chat shows the request arguments and return data directly.
 
-Built-in tools run automatically. Bash uses a fresh shell each time: files and installed packages persist in the container, while shell variables and directory changes do not. There are no managed background jobs. Stop/timeout may stop the shared container to terminate every descendant, interrupting other activity in that Folder. Workspace files survive container recreation; installed packages in the container layer do not.
+Built-in tools run automatically. Bash uses a fresh shell each time: files and installed packages persist in the container, while shell variables and directory changes do not. There are no managed background jobs. Stopping a turn may stop the shared container and interrupt other activity in that folder. Workspace files survive container recreation; installed packages in the container layer do not.
 
 ### Isolation and sharing
 
@@ -59,9 +59,9 @@ Standalone chats have separate workspaces. Chats in a Folder share a runtime and
 
 Commands run as container root, with reduced capabilities, no-new-privileges, CPU/memory limits and a 256-process limit. Docker chooses the normal default networking for new containers; existing Docker-managed network attachments are preserved, including reachable host/LAN services. The app supplies no network override and ignores obsolete saved network preferences and environment values. This is not a network air gap, a disk quota, or a guarantee against Docker/kernel vulnerabilities. Do not expose the Docker socket or run privileged containers. Local API requests require a same-origin browser session and a CSRF token; additional served hostnames must be explicitly listed in `VIRTUS_ALLOWED_HOSTS`.
 
-The file panel transfers files through the container rather than following sandbox-created symlinks on the host. Uploads and downloads are bounded to 50 MiB per file. Text preview limits default to 512 KiB (maximum 4 MiB); directory listings default to 500 entries (maximum 5000). Visual previews use a 20 MiB input limit. Images and notebook outputs reuse the View worker’s 1600-pixel visual bounds and bounded text; PDFs display the original file without text extraction. Source views display up to 2000 lines or 128 Ki characters with an explicit shortening notice; Copy retains the loaded text and Download saves the original file. Smaller upload limits are supported. Unchanged previews reuse their loaded content after a file-version check, avoiding repeated reads, image conversion, and notebook parsing. Uploads, downloads, and PDF ranges transfer raw bytes after a small JSON metadata header; visual previews use bounded JSON/base64 transport. Transfers remain buffered and bounded by the file size limits. Tool images are stored separately per conversation; raw media is expanded only when constructing the model request.
+The file panel transfers files through the container rather than following sandbox-created symlinks on the host. Uploads and downloads are bounded to 50 MiB per file. Text preview limits default to 512 KiB (maximum 4 MiB); directory listings default to 500 entries (maximum 5000). Visual previews use a 20 MiB input limit. Images and notebook outputs reuse the workspace preview helper’s 1600-pixel visual bounds and bounded text; PDFs display the original file without text extraction. Source views display up to 2000 lines or 128 Ki characters with an explicit shortening notice; Copy retains the loaded text and Download saves the original file. Smaller upload limits are supported. Unchanged previews reuse their loaded content after a file-version check, avoiding repeated reads, image conversion, and notebook parsing. Uploads, downloads, and PDF ranges transfer raw bytes after a small JSON metadata header; visual previews use bounded JSON/base64 transport. Transfers remain buffered and bounded by the file size limits. Tool images are stored separately per conversation; raw media is expanded only when constructing the model request.
 
-After updating, rebuild the sandbox image through the startup screen. Helper sources participate in the sandbox identity, so older containers are recreated automatically. Native tool names `bash`, `view`, `write`, and `edit` are reserved; rename conflicting MCP tools.
+After updating, rebuild the sandbox image through the startup screen. Helper sources participate in the sandbox identity, so older containers are recreated automatically. The native tool names `read`, `bash`, `edit`, and `write` are reserved.
 
 If a workspace reaches a storage limit, the file panel remains available for browsing,
 previews, and downloads. Uploads and ordinary agent execution remain blocked until

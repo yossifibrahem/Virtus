@@ -14,6 +14,9 @@ _SANDBOX_FIXED_INPUTS = (
     ".dockerignore",
     "Dockerfile.sandbox",
     "sandbox_tools.py",
+    "sandbox_pi_tools.py",
+    "sandbox_pi_bash.py",
+    "sandbox_pi_edit.py",
     "sandbox_files.py",
 )
 

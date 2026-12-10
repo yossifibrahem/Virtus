@@ -76,8 +76,4 @@ div.tool-strip-running-row { cursor: default; }
 .tr-status span { color: var(--text2); }
 .tr-args { padding: 0; border: none; background: none; white-space: normal; }
 
-:is(.block-group, .tool-strip) .native-tool-body { gap: 6px; }
-:is(.block-group, .tool-strip) .native-code { padding: 5px 7px; max-height: none; line-height: 1.5; border-radius: 4px; }
 :is(.block-group, .tool-strip) .source-view { max-height: none; }
-:is(.block-group, .tool-strip) .native-section-title { margin-bottom: 3px; }
-:is(.block-group, .tool-strip) .native-toolbar { font-size: .65rem; }

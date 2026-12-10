@@ -1,4 +1,5 @@
 """Native contracts, worker behavior, transport boundaries, and media ordering."""
+import base64
 import json
 import os
 import threading
@@ -6,142 +7,111 @@ from unittest.mock import Mock
 import pytest
 import builtin_tools as native
 import sandbox_runtime
-import sandbox_tools as worker
+import sandbox_pi_tools as worker
+import sandbox_tools
 import container_service
 import store
 import tool_media
 
 
 @pytest.mark.parametrize('name,args', [
-    ('bash', {'command': 'ls', 'timeout': True}), ('bash', {'command': 'ls', 'timeout': 601}),
-    ('bash', {'command': ''}), ('view', {'path': 'a', 'host': '/'}), ('view', []),
-    ('write', {'path': 'a', 'content': 1}), ('edit', {'path': 'a', 'old_text': '', 'new_text': ''}),
-    ('edit', {'path': 'a', 'old_text': 'x', 'new_text': '', 'replace_all': 'true'}),
-    ('view', {'path': '\0'}), ('write', {'path': 'a', 'content': 'x' * (native.FILE_LIMIT + 1)}),
+    ('bash', {'command': 'ls', 'timeout': True}), ('read', []),
+    ('read', {'path': 'a', 'offset': '1'}), ('write', {'path': 'a', 'content': 1}),
+    ('edit', {'path': 'a', 'edits': [{'oldText': 'x'}]}),
 ])
 def test_validation(name, args):
     with pytest.raises(ValueError):
         native.validate(name, args)
 
 
-def test_write_edit_exact_and_newlines(tmp_path):
+def test_pi_schema_shapes():
+    parameters = native.PI_PARAMETERS
+    assert list(parameters) == ['read', 'bash', 'edit', 'write']
+    assert set(parameters['read']['properties']) == {'path', 'offset', 'limit'}
+    assert parameters['bash']['properties']['timeout']['type'] == 'number'
+    assert parameters['edit']['properties']['edits']['items']['required'] == ['oldText', 'newText']
+    assert parameters['write']['required'] == ['path', 'content']
+    assert all('additionalProperties' not in spec for spec in parameters.values())
+
+
+def test_read_raw_lines_and_continuation(tmp_path):
+    path = tmp_path / 'file.txt'
+    path.write_bytes(b'zero\r\n1: one\r\ntwo\nthree')
+    result = worker.read(str(path), offset=2, limit=2)
+    text = '1: one\r\ntwo\n\n[1 more lines in file. Use offset=4 to continue.]'
+    assert result == {'content': [{'type': 'text', 'text': text}], 'structuredContent': text}
+    assert worker.read(str(path))['structuredContent'] == 'zero\r\n1: one\r\ntwo\nthree'
+    with pytest.raises(ValueError, match='Offset 5 is beyond end of file'):
+        worker.read(str(path), offset=5)
+
+
+def test_read_caps_bytes_and_lines(tmp_path):
+    path = tmp_path / 'file.txt'
+    path.write_text('row\n' * 2001)
+    result = worker.read(str(path))
+    assert result['details']['truncation']['outputLines'] == 2000
+    assert result['structuredContent'].endswith('Use offset=2001 to continue.]')
+    path.write_text('€' * 20000 + '\ntail')
+    result = worker.read(str(path))
+    assert result['details']['truncation']['firstLineExceedsLimit']
+    assert worker.read(str(path), offset=2)['structuredContent'] == 'tail'
+
+
+def test_edit_batch_preserves_bom_line_endings_and_produces_diff(tmp_path):
     path = tmp_path / 'nested' / 'file.txt'
-    worker.write(path, 'one\r\ntwo\r\none\r\n')
-    path.chmod(0o640)
-    with pytest.raises(ValueError, match='2 matches'):
-        worker.write(path, 'three', 'one')
-    with pytest.raises(ValueError, match='not found'):
-        worker.write(path, '', 'missing')
-    worker.write(path, 'three', 'one', True)
-    assert path.read_bytes() == b'three\r\ntwo\r\nthree\r\n'
-    assert path.stat().st_mode & 0o777 == 0o640
-    worker.write(path, '')
-    assert path.read_bytes() == b''
+    assert worker.write(str(path), '\ufeffone\r\ntwo\n“three”\r\nuntouched  \n')['content'][0]['text'] == f'Successfully wrote to {path}'
+    result = worker.edit(str(path), [
+        {'oldText': 'one', 'newText': 'first'},
+        {'oldText': '"three"', 'newText': 'third'},
+    ])
+    assert path.read_bytes() == '\ufefffirst\r\ntwo\nthird\r\nuntouched  \n'.encode()
+    assert result['details']['firstChangedLine'] == 1
+    assert '+1 first' in result['details']['diff']
+    assert '+third\n' in result['details']['patch']
 
 
-def test_concurrent_edit_rejected(tmp_path, monkeypatch):
-    path = tmp_path / 'file'
-    path.write_text('before')
-    original = worker.read_bytes
-    def read_and_modify(*args):
-        raw = original(*args)
-        path.write_text('concurrent change')
-        return raw
-    monkeypatch.setattr(worker, 'read_bytes', read_and_modify)
-    with pytest.raises(ValueError, match='concurrently'):
-        worker.write(path, 'after', 'before')
-    assert path.read_text() == 'concurrent change'
+def test_edit_diff_keeps_repeated_lines_outside_the_change(tmp_path):
+    path = tmp_path / 'repeated.txt'
+    path.write_text('same\n' * 800 + 'unique\n' + 'same\n' * 80)
+    result = worker.edit(str(path), [{'oldText': 'unique', 'newText': 'changed'}])
+    assert result['details']['firstChangedLine'] == 801
+    assert '@@ -797,9 +797,9 @@' in result['details']['patch']
 
 
-@pytest.mark.parametrize('content', ['hello', 'hello\n', 'first\nlast', 'first\nlast\n'])
-def test_complete_lines_are_not_marked_truncated(tmp_path, content):
-    path = tmp_path / 'text'
-    path.write_text(content)
-    assert worker.view(path)['text'] == '\n'.join(
-        f'{number}: {line}' for number, line in enumerate(content.splitlines(), 1)
-    )
+@pytest.mark.parametrize('old,match', [('one', 'occurrences'), ('missing', 'Could not find'), ('unique\none', 'overlap')])
+def test_edit_failed_batch_leaves_original(tmp_path, old, match):
+    path = tmp_path / 'edit.txt'
+    original = 'one\nunique\none\n'
+    path.write_text(original)
+    with pytest.raises(ValueError, match=match):
+        worker.edit(str(path), [{'oldText': 'unique', 'newText': 'changed'}, {'oldText': old, 'newText': ''}])
+    assert path.read_text() == original
 
 
-@pytest.mark.parametrize('ending', ['', '\n'])
-@pytest.mark.parametrize('length', [7, 8, 9, 20])
-def test_line_truncation_requires_omitted_text(tmp_path, monkeypatch, ending, length):
-    # A small line cap makes the per-line marker visible within the output cap.
-    monkeypatch.setattr(worker, 'TEXT_LIMIT', 8)
-    path = tmp_path / 'text'
-    path.write_text('x' * length + ending)
-    result = worker.view(path)['text']
-    expected = '1: ' + 'x' * min(length, 8)
-    if length > 8:
-        expected += ' [line truncated]'
-    assert result == expected
-
-
-@pytest.mark.parametrize('range_value', ['20:21', '20-21'])
-def test_ranges_and_long_lines(tmp_path, range_value):
-    path = tmp_path / 'text'
-    path.write_text(''.join(f'line {n}\n' for n in range(1, 501)))
-    result = worker.execute('view', {'path': str(path), 'range': range_value})['text']
-    assert result.startswith('20: line 20\n21: line 21')
-    assert '22:221' in result
-    assert '201:400' in worker.view(path)['text']
-    path.write_text('x' * 1000000 + '\nlast\n')
-    assert len(worker.view(path)['text'].encode()) <= worker.TEXT_LIMIT
-    assert worker.view(path, '2:2')['text'] == '2: last'
-
-
-@pytest.mark.parametrize('value', ['0:2', '2:1', '1:201', '1', 'a:b', True, '2-1', '1-201', '1--2'])
-def test_invalid_ranges(value, tmp_path):
-    path = tmp_path / 'a'; path.write_text('a')
-    with pytest.raises(ValueError):
-        worker.view(path, value)
-
-
-def test_directory_depth_hidden_and_limit(tmp_path):
-    (tmp_path / '.secret').write_text('secret')
-    (tmp_path / 'node_modules').mkdir()
-    deep = tmp_path / 'one' / 'two'; deep.mkdir(parents=True)
-    (deep / 'invisible').write_text('x')
-    (deep.parent / 'visible').write_text('x')
-    result = worker.view(tmp_path)['text']
-    assert 'one/' in result and 'two/' in result and 'visible' in result
-    assert 'invisible' not in result and '.secret' not in result and 'node_modules' not in result
-    for n in range(220):
-        (tmp_path / str(n)).touch()
-    assert 'truncated' in worker.view(tmp_path)['text']
-
-
-def test_binary_and_fifo(tmp_path):
-    path = tmp_path / 'binary'; path.write_bytes(b'\0\xff')
-    with pytest.raises(ValueError):
-        worker.view(path)
-    fifo = tmp_path / 'fifo'; os.mkfifo(fifo)
-    with pytest.raises(ValueError, match='regular'):
-        worker.view(fifo)
-
-
-def test_notebook_is_not_executed(tmp_path):
+def test_notebook_preview_is_not_executed(tmp_path):
     path = tmp_path / 'a.ipynb'
     path.write_text(json.dumps({'cells': [{'cell_type': 'code', 'source': ['raise Exception()'],
                                          'outputs': [{'text': ['saved output']}]}]}))
-    result = worker.view(path)['text']
+    result = sandbox_tools.visual_preview(path)['text']
     assert 'raise Exception()' in result and 'saved output' in result
 
 
-def test_capture_keeps_head_tail_bounded():
-    capture = sandbox_runtime.Capture(32768, True)
-    capture.add(b'HEAD' + b'x' * 1000000 + b'TAIL')
-    assert capture.value().startswith(b'HEAD') and capture.value().endswith(b'TAIL')
-    assert len(capture.value()) <= 32768
+def test_capture_bounds_worker_response_and_counts_overflow():
+    capture = sandbox_runtime.Capture(4)
+    capture.add(b'abc')
+    capture.add(b'def')
+    assert capture.value() == b'abcd'
+    assert capture.total == 6
 
 
 def test_tool_uses_structured_stdin_never_host_shell(monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setattr(container_service, 'ensure_container', lambda *a: SimpleNamespace(reset_reason=''))
-    call = Mock(return_value=(0, b'{"text":"ok"}', b''))
+    call = Mock(return_value=(0, b'{"content":[{"type":"text","text":"ok"}]}', b''))
     monkeypatch.setattr(sandbox_runtime, 'docker_operation', call)
-    native.invoke('runtime', 'view', {'path': '$(touch /host);file'})
+    native.invoke('runtime', 'read', {'path': '$(touch /host);file'})
     args = call.call_args.args
-    assert args[1] == ['/opt/venv/bin/python', '-I', '/opt/virtus/sandbox_tools.py']
+    assert args[1] == ['/opt/venv/bin/python', '-Es', '/opt/virtus/sandbox_pi_tools.py']
     assert json.loads(args[2])['args']['path'] == '$(touch /host);file'
 
 
@@ -155,8 +125,8 @@ def test_cancel_before_lock_does_not_execute(monkeypatch):
 
 def test_media_conversation_scoping_and_order(tmp_virtus):
     a, b = store.create(), store.create()
-    import base64
-    refs = tool_media.save(a['id'], [{'data': base64.b64encode(b'\xff\xd8\xfftest').decode()}])
+    image = {'type': 'image', 'data': base64.b64encode(b'\xff\xd8\xfftest').decode(), 'mimeType': 'image/jpeg'}
+    _, refs, _ = tool_media.prepare_result(a['id'], {'content': [image]})
     assert store.get_image(b['id'], refs[0]) is None
     messages = [{'role': 'tool', 'content': 'image', '_tool_media': refs}, {'role': 'tool', 'content': 'other'}]
     expanded = tool_media.expand(messages, a['id'])
@@ -189,13 +159,14 @@ def test_native_schemas_injected_without_mcp(tmp_virtus, monkeypatch):
     monkeypatch.setattr(turns.stream_module, 'stream_chat_completion', stream)
     monkeypatch.setattr(turns, 'openai_client', lambda body: None)
     monkeypatch.setattr(turns, '_inject_memory', lambda messages: messages)
-    invoke = Mock(return_value={'text': 'Wrote x'})
+    result = {'content': [{'type': 'text', 'text': 'Successfully wrote to x'}]}
+    invoke = Mock(return_value=result)
     monkeypatch.setattr(native, 'invoke', invoke)
     events = []
     turns.run_persistent_chat_turn({'conv_id': conv['id'], 'messages': [], 'auto_generate_titles': False}, threading.Event(), 'test', events.append)
     assert {t['function']['name'] for t in observed[0]['tools']} == native.NAMES
     invoke.assert_called_once()
-    assert any(e['type'] == 'tool_result' for e in events)
+    assert next(e['result'] for e in events if e['type'] == 'tool_result') == result
     assert not any(e['type'] == 'tool_approval' for e in events)
 
 
@@ -225,10 +196,10 @@ def test_runtime_serialization_and_idle_exemption(monkeypatch):
 def test_forged_worker_media_is_rejected(monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setattr(container_service, 'ensure_container', lambda *a: SimpleNamespace(reset_reason=''))
-    result = json.dumps({'text': 'ok', 'images': [{'mime': 'text/html', 'data': 'PHNjcmlwdD4='}]}).encode()
+    result = json.dumps({'content': [{'type': 'image', 'mimeType': 'text/html', 'data': 'PHNjcmlwdD4='}]}).encode()
     monkeypatch.setattr(sandbox_runtime, 'docker_operation', lambda *a, **k: (0, result, b''))
-    with pytest.raises(ValueError, match='image'):
-        native.invoke('runtime', 'view', {'path': 'x.png'})
+    with pytest.raises(ValueError, match='worker content'):
+        native.invoke('runtime', 'read', {'path': 'x.png'})
 
 
 def test_shared_memory_read_is_bounded(tmp_path, monkeypatch):
@@ -286,13 +257,13 @@ def test_runtime_locks_are_reclaimed():
 
 
 def test_tool_media_does_not_read_conversation_history(tmp_virtus):
-    import base64
     from unittest.mock import patch
 
     conversation = store.create('Images')
-    images = [{'data': base64.b64encode(b'image-' + bytes([i])).decode()} for i in range(3)]
+    images = [{'type': 'image', 'data': base64.b64encode(b'image-' + bytes([i])).decode(),
+               'mimeType': 'image/jpeg'} for i in range(3)]
     with patch.object(store, 'load', wraps=store.load) as load:
-        refs = tool_media.save(conversation['id'], images)
+        _, refs, _ = tool_media.prepare_result(conversation['id'], {'content': images})
         assert load.call_count == 0
     messages = [{'role': 'tool', 'content': 'images', '_tool_media': refs}]
     with patch.object(store, 'load', wraps=store.load) as load:

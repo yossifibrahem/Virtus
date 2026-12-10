@@ -240,7 +240,7 @@ function renderVisualPreview(data) {
     }
     preview.appendChild(navigation);
   }
-  // The server rasterizes visuals with the same bounded renderer as View.
+  // The server rasterizes workspace images and notebook outputs.
   for (const image of data.images || []) {
     if (image.mime !== 'image/jpeg' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) continue;
     const figure = document.createElement('figure');

@@ -1,16 +1,19 @@
-"""Server-owned native tool contracts and bounded Docker execution."""
+"""Native tool contracts. File and shell operations run inside the Docker sandbox."""
 from __future__ import annotations
-import base64
+
 import json
+import math
 
+import advanced_config
 import container_service
-import memory_service
 import docker_cli
+import memory_service
 import sandbox_runtime
+import tool_media
 
-TEXT_LIMIT = 32768
-FILE_LIMIT = 1024 * 1024
-NAMES = frozenset({'bash', 'view', 'write', 'edit', 'update_memory'})
+MAX_WORKER_REQUEST_BYTES = 60 * 1024 * 1024
+MAX_WORKER_RESPONSE_BYTES = 20 * 1024 * 1024
+MAX_BASH_TIMEOUT = 2_147_483.647
 
 
 def schema(name, description, properties, required):
@@ -19,110 +22,86 @@ def schema(name, description, properties, required):
         'function': {
             'name': name,
             'description': description,
-            'parameters': {
-                'type': 'object',
-                'properties': properties,
-                'required': required,
-                'additionalProperties': False,
-            },
+            'parameters': {'type': 'object', 'properties': properties, 'required': required},
         },
     }
 
 
-# Chat/UI guidance belongs in app_policy.js; event-specific recovery guidance
-# belongs in runtime results, rather than being repeated in these schemas.
-CONTAINER_PATH = {
-    'type': 'string',
-    'description': 'Literal container path, absolute or relative to /workspace. No shell expansion of ~, variables, or wildcards.',
-    'minLength': 1,
-    'maxLength': 4096,
-}
+def parameter(kind, description):
+    return {'type': kind, 'description': description}
 
-SCHEMAS = [
+
+# Pi v1.9.0's default coding tool set and JSON Schema contracts.
+PI_SCHEMAS = [
     schema(
-        'bash',
-        'Run commands or scripts in a noninteractive Linux Bash shell, starting at /workspace. '
-        'Use for searches, builds, package installation (apt/pip/npm), and operations unsupported by view/write/edit. '
-        'Working directory and shell variables do not carry between calls. Background processes are terminated when the command ends. '
-        'Returns combined stdout/stderr and exit status; output is capped at 32 KiB, retaining the beginning and end. '
-        'Timeout or cancellation may stop the runtime.',
+        'read',
+        'Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). '
+        'Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB '
+        '(whichever is hit first). Use offset/limit for large files. When you need the full file, '
+        'continue with offset until complete.',
         {
-            'command': {
-                'type': 'string',
-                'description': 'Bash command or multiline script to execute, at most 1 MiB encoded as UTF-8.',
-                'minLength': 1,
-                'maxLength': FILE_LIMIT,
-            },
-            'timeout': {
-                'type': 'integer',
-                'description': 'Maximum execution time in seconds.',
-                'minimum': 1,
-                'maximum': 600,
-                'default': 120,
-            },
-        },
-        ['command'],
-    ),
-    schema(
-        'view',
-        'Inspect a file or directory. UTF-8 text includes line numbers; text output is capped at 32 KiB. '
-        'Directories list two levels and at most 200 entries, skipping dotfiles and node_modules; use bash to inspect omitted entries. '
-        'Images return resized visual previews; PDFs return extracted text and page images; notebooks return cell source and saved outputs without execution. '
-        'Image, PDF, and notebook inputs are limited to 20 MiB.',
-        {
-            'path': dict(CONTAINER_PATH),
-            'range': {
-                'type': 'string',
-                'description': 'Inclusive, 1-based start:end or start-end, e.g. 20:40 or 20-40. '
-                               'Text: up to 200 lines, default 1:200. PDF: up to 5 pages, default 1:1. '
-                               'Notebook: up to 200 cells, default 1:20. End must be at least start and at most 10000000. Omit for images and directories.',
-                'pattern': '^[1-9][0-9]*[:-][1-9][0-9]*$',
-            },
+            'path': parameter('string', 'Path to the file to read (relative or absolute)'),
+            'offset': parameter('number', 'Line number to start reading from (1-indexed)'),
+            'limit': parameter('number', 'Maximum number of lines to read'),
         },
         ['path'],
     ),
     schema(
-        'write',
-        'Create or fully overwrite a UTF-8 text file, creating missing parent directories. '
-        'Use edit for targeted replacements and bash for binary files. '
-        'Returns the resolved path and number of bytes written.',
+        'bash',
+        'Execute a bash command in the current working directory. Returns stdout and stderr. '
+        'Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, '
+        'full output is saved to a temp file. Optionally provide a timeout in seconds.',
         {
-            'path': dict(CONTAINER_PATH),
-            'content': {
-                'type': 'string',
-                'description': 'Text to write, at most 1 MiB encoded as UTF-8. An empty string creates or truncates the file to zero bytes.',
-                'maxLength': FILE_LIMIT,
-            },
+            'command': parameter('string', 'Shell command to execute'),
+            'timeout': parameter('number', 'Timeout in seconds (optional, no default timeout)'),
         },
-        ['path', 'content'],
+        ['command'],
     ),
     schema(
         'edit',
-        'Replace text in an existing UTF-8 file. '
-        'Both the original and resulting file must fit within 1 MiB. '
-        'Returns the resolved path, resulting byte count, and replacement count.',
+        'Edit a single file using exact text replacement. Every edits[].oldText must match a unique, '
+        'non-overlapping region of the original file. If two changes affect the same block or nearby '
+        'lines, merge them into one edit instead of emitting overlapping edits. Do not include large '
+        'unchanged regions just to connect distant changes.',
         {
-            'path': dict(CONTAINER_PATH),
-            'old_text': {
-                'type': 'string',
-                'description': 'Exact text to find, including whitespace and line endings. No regex or View line-number prefixes.',
-                'minLength': 1,
-                'maxLength': FILE_LIMIT,
-            },
-            'new_text': {
-                'type': 'string',
-                'description': 'Replacement text. An empty string deletes the matched text.',
-                'maxLength': FILE_LIMIT,
-            },
-            'replace_all': {
-                'type': 'boolean',
-                'description': 'Replace every non-overlapping occurrence of old_text; otherwise exactly one match is required. No matches is always an error.',
-                'default': False,
+            'path': parameter('string', 'Path to the file to edit (relative or absolute)'),
+            'edits': {
+                'type': 'array',
+                'items': {
+                    'type': 'object',
+                    'properties': {
+                        'oldText': parameter(
+                            'string',
+                            'Exact text for one targeted replacement. It must be unique in the original file '
+                            'and must not overlap with any other edits[].oldText in the same call.',
+                        ),
+                        'newText': parameter('string', 'Replacement text for this targeted edit.'),
+                    },
+                    'required': ['oldText', 'newText'],
+                },
+                'description': (
+                    'One or more targeted replacements. Each edit is matched against the original file, '
+                    'not incrementally. Do not include overlapping or nested edits. If two changes touch '
+                    'the same block or nearby lines, merge them into one edit instead.'
+                ),
             },
         },
-        ['path', 'old_text', 'new_text'],
+        ['path', 'edits'],
+    ),
+    schema(
+        'write',
+        "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. "
+        'Automatically creates parent directories.',
+        {
+            'path': parameter('string', 'Path to the file to write (relative or absolute)'),
+            'content': parameter('string', 'Content to write to the file'),
+        },
+        ['path', 'content'],
     ),
 ]
+PI_PARAMETERS = {tool['function']['name']: tool['function']['parameters'] for tool in PI_SCHEMAS}
+PI_NAMES = frozenset(PI_PARAMETERS)
+NAMES = PI_NAMES | {'update_memory'}
 
 MEMORY_SCHEMA = schema(
     'update_memory',
@@ -144,64 +123,67 @@ MEMORY_SCHEMA = schema(
     },
     ['content', 'revision'],
 )
-SCHEMAS.append(MEMORY_SCHEMA)
+
+MEMORY_SCHEMA['function']['parameters']['additionalProperties'] = False
 
 
 def available_schemas():
-    return [s for s in SCHEMAS if s is not MEMORY_SCHEMA or memory_service.enabled()]
+    return PI_SCHEMAS + ([MEMORY_SCHEMA] if memory_service.enabled() else [])
+
+
+def validate_value(value, spec, label):
+    kind = spec['type']
+    if kind == 'object' and isinstance(value, dict):
+        for key in spec['required']:
+            if key not in value:
+                raise ValueError(f'{label}.{key} is required')
+        for key, child in spec['properties'].items():
+            if key in value:
+                validate_value(value[key], child, f'{label}.{key}')
+    elif kind == 'array' and isinstance(value, list):
+        for index, item in enumerate(value):
+            validate_value(item, spec['items'], f'{label}[{index}]')
+    elif kind == 'string' and isinstance(value, str):
+        return
+    elif kind == 'number' and (type(value) is int or type(value) is float and math.isfinite(value)):
+        return
+    else:
+        raise ValueError(f'{label} must be of type {kind}')
+
+
+def prepare(name, args):
+    if name == 'edit' and isinstance(args, dict):
+        # Pi accepts model-generated JSON strings and single objects for edits.
+        edits = args.get('edits')
+        if isinstance(edits, str):
+            try:
+                edits = json.loads(edits)
+            except ValueError:
+                pass
+        if isinstance(edits, dict):
+            edits = [edits]
+        args = {**args, 'edits': edits}
+    return args
 
 
 def validate(name, args):
-    if name not in NAMES or not isinstance(args, dict):
+    if name in PI_NAMES:
+        validate_value(args, PI_PARAMETERS[name], name)
+        return
+    if name != 'update_memory' or not isinstance(args, dict):
         raise ValueError('Unknown tool or arguments must be an object')
-    spec = next(s['function']['parameters'] for s in SCHEMAS if s['function']['name'] == name)
-    if set(args) - set(spec['properties']) or set(spec['required']) - set(args):
+    spec = MEMORY_SCHEMA['function']['parameters']
+    if set(args) != set(spec['required']):
         raise ValueError('Missing required arguments or unknown arguments')
-    for key, value in args.items():
-        kind = spec['properties'][key]['type']
-        if kind == 'string' and (not isinstance(value, str) or len(value.encode('utf-8')) > FILE_LIMIT):
-            raise ValueError(f'{key} must be text of at most 1 MiB')
-        if kind == 'boolean' and type(value) is not bool:
-            raise ValueError(f'{key} must be boolean')
-        if kind == 'integer' and (type(value) is not int or not 1 <= value <= 600):
-            raise ValueError('timeout must be an integer from 1 to 600 seconds')
-    for key in ('path', 'command', 'old_text'):
-        if key in args and (not args[key] or (key != 'old_text' and not args[key].strip())):
-            raise ValueError(f'{key} must not be empty')
-    if 'path' in args and ('\0' in args['path'] or len(args['path']) > 4096):
-        raise ValueError('Invalid path')
+    validate_value(args, spec, name)
 
 
-# A separate process group lets the supervisor remove ordinary background
-# descendants after Bash exits. Timeout/cancel additionally kills the container.
-BASH_RUNNER = '''import ctypes,os,signal,subprocess,sys,time
-# Adopt orphaned grandchildren, including those that call setsid().
-ctypes.CDLL(None).prctl(36,1,0,0,0)
-p=subprocess.Popen(["/bin/bash","--noprofile","--norc","-c",sys.stdin.read()],start_new_session=True,stderr=subprocess.STDOUT)
-code=p.wait()
-for attempt in range(100):
-    try:
-        children=open(f"/proc/self/task/{os.getpid()}/children").read().split()
-    except OSError:
-        children=[]
-    if not children: break
-    for pid in children:
-        try: os.kill(int(pid),signal.SIGKILL)
-        except ProcessLookupError: pass
-    while True:
-        try:
-            if os.waitpid(-1,os.WNOHANG)[0]==0: break
-        except ChildProcessError: break
-    time.sleep(.01)
-else:
-    # The host detects the failed cleanup and stops the runtime.
-    sys.exit(125)
-sys.exit(code)
-'''
-
+def error_result(message):
+    return {'content': [{'type': 'text', 'text': message}], 'isError': True}
 
 
 def invoke(runtime_id, name, args, cancel=None):
+    args = prepare(name, args)
     validate(name, args)
     if cancel and cancel.is_set():
         raise ValueError('Operation cancelled')
@@ -210,41 +192,42 @@ def invoke(runtime_id, name, args, cancel=None):
             state = memory_service.update(args['content'], args['revision'], require_enabled=True)
             return {'text': json.dumps({'revision': state['revision'], 'saved': True}, ensure_ascii=False)}
         except memory_service.Conflict:
-            # Data is returned only while enabled, including stale tool calls.
             if not memory_service.enabled():
                 raise ValueError('Global memory is disabled')
             return {'text': json.dumps({'error': 'Memory changed; merge current content before retrying', **memory_service.snapshot()}, ensure_ascii=False)}
+
+    payload = json.dumps({'name': name, 'args': args}, ensure_ascii=True).encode()
+    if len(payload) > MAX_WORKER_REQUEST_BYTES:
+        raise ValueError('Tool request exceeds the sandbox transport limit')
+    timeout = 30
+    if name == 'bash':
+        timeout = advanced_config.load_advanced_config()['turn_timeout_seconds']
+        shell_timeout = args.get('timeout')
+        if shell_timeout is not None and 0 < shell_timeout <= MAX_BASH_TIMEOUT:
+            timeout = min(timeout, shell_timeout + 5)
     with sandbox_runtime.runtime_operation(runtime_id, cancel):
-        info = container_service.ensure_container(runtime_id)
-        notice = info.reset_reason + '\n' if info.reset_reason else ''
-        if name == 'bash':
-            code, raw, error = sandbox_runtime.docker_operation(runtime_id, ['/opt/venv/bin/python', '-I', '-c', BASH_RUNNER],
-                args['command'].encode(), args.get('timeout', 120), cancel, TEXT_LIMIT - 512, True)
-            if code == 125 or code >= 128:
-                docker_cli.run(['kill', container_service.container_name(runtime_id)], timeout=10)
-                container_service._invalidate_mcp_pool(runtime_id)
-                raise ValueError(f'Command terminated abnormally (exit {code}); shared runtime stopped for cleanup')
-            text = raw.decode('utf-8', 'replace') + error[:400].decode('utf-8', 'replace')
-            # Invalid UTF-8 expands on decoding; retain both ends if necessary.
-            encoded = text.encode()
-            if len(encoded) > TEXT_LIMIT - 80:
-                text = encoded[:16000].decode('utf-8', 'ignore') + '\n[output truncated]\n' + encoded[-16000:].decode('utf-8', 'ignore')
-            return {'text': notice + text + f'\n[exit status {code}]'}
-        code, raw, error = sandbox_runtime.docker_operation(runtime_id, ['/opt/venv/bin/python', '-I', '/opt/virtus/sandbox_tools.py'],
-            json.dumps({'name': name, 'args': args}, ensure_ascii=False).encode(), 30, cancel)
+        code, raw, stderr = sandbox_runtime.docker_operation(
+            runtime_id, ['/opt/venv/bin/python', '-Es', '/opt/virtus/sandbox_pi_tools.py'],
+            payload, timeout, cancel, limit=MAX_WORKER_RESPONSE_BYTES,
+        )
+        if code == 125:
+            docker_cli.run(['kill', container_service.container_name(runtime_id)], timeout=10)
+            container_service._invalidate_mcp_pool(runtime_id)
+            raise ValueError('Shared runtime stopped after command cleanup failed')
         if code:
-            raise ValueError('Container worker failed: ' + error.decode('utf-8', 'replace'))
-        result = json.loads(raw)
-        if not isinstance(result, dict) or not isinstance(result.get('text'), str):
-            raise ValueError('Invalid worker response')
-        result['text'] = result['text'].encode()[:TEXT_LIMIT].decode('utf-8', 'ignore')
-        images = result.get('images', [])
-        if not isinstance(images, list) or len(images) > 5:
-            raise ValueError('Invalid worker media')
-        for image in images:
-            if not isinstance(image, dict) or image.get('mime') != 'image/jpeg' or not isinstance(image.get('data'), str):
-                raise ValueError('Invalid worker image')
-            raw_image = base64.b64decode(image['data'], validate=True)
-            if len(raw_image) > FILE_LIMIT or not raw_image.startswith(b'\xff\xd8\xff'):
-                raise ValueError('Invalid or oversized image')
-        return {'text': notice + result['text'], 'images': images, 'error': bool(result.get('error'))}
+            raise ValueError('Container worker failed: ' + stderr.decode('utf-8', 'replace'))
+        return read_response(raw)
+
+
+def read_response(raw):
+    result = json.loads(raw)
+    if not isinstance(result, dict) or not isinstance(result.get('content'), list):
+        raise ValueError('Invalid worker response')
+    for part in result['content']:
+        if isinstance(part, dict) and part.get('type') == 'text' and isinstance(part.get('text'), str):
+            continue
+        if isinstance(part, dict) and part.get('type') == 'image':
+            tool_media.decode_tool_image(part)
+            continue
+        raise ValueError('Invalid worker content')
+    return result

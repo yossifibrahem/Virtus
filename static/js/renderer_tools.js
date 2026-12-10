@@ -6,7 +6,7 @@ import { state } from './state.js';
 import { escapeHtml } from './format.js';
 import {
   getToolDisplayLabel, getToolUsingLabel, formatArgsHtml, renderToolBody, getToolIcon,
-  getToolKind, getToolOutcome, getToolRunningArgs, bindToolActions,
+  renderRunningArgs,
 } from './tool_ui.js';
 import { scrollToBottom } from './renderer_core.js';
 import { prepareAssistantRow, attachCollapsible, tryGroupBlock, updateGroupLabel, setWorkLogProcessing } from './renderer_groups.js';
@@ -18,21 +18,16 @@ function getToolIconSvg(toolName) {
 function applyToolResultStrip(strip, toolName, args, result, displayName = '') {
   const expanded = !state.hideToolBlocks;
   const label = getToolDisplayLabel(toolName, args) || displayName;
-  const outcome = getToolOutcome(toolName, result);
 
   strip.className = `tool-strip tool-strip-result tool-inline${expanded ? ' open' : ''}`;
   strip.dataset.toolName = toolName;
-  strip.dataset.toolKind = getToolKind(toolName);
   strip.innerHTML = `
     <button class="tr-summary" title="${escapeHtml(label)}">
       <span class="tr-chevron">${expanded ? ICONS.chevronDown : ICONS.chevronRight}</span>
       <span class="tool-icon">${getToolIconSvg(toolName)}</span>
       <span class="tr-tool-name">${escapeHtml(label)}</span>
-      ${outcome ? `<span class="native-outcome native-outcome--${outcome.tone}">${escapeHtml(outcome.label)}</span>` : ''}
     </button>
     <div class="tr-body" style="${expanded ? '' : 'display:none'}">${renderToolBody(toolName, args, result)}</div>`;
-
-  bindToolActions(strip, toolName, args);
 
   attachCollapsible(strip, {
     headerSelector:  '.tr-summary',
@@ -79,7 +74,6 @@ export function createToolStrip(toolName, displayName = '') {
   const row = prepareAssistantRow();
   const strip = createElement('div', { className: 'tool-strip tool-strip-using' });
   strip.dataset.toolName = toolName;
-  strip.dataset.toolKind = getToolKind(toolName);
   const usingLabel = getToolUsingLabel(toolName) || displayName || toolName;
   strip.dataset.displayName = usingLabel;
   strip.innerHTML = `
@@ -158,8 +152,7 @@ export function toolStripSetRunning(strip, args = {}) {
   const name = strip.dataset.toolName || '';
   const displayName = getToolDisplayLabel(name, args);
   strip.dataset.displayName = displayName;
-  const runningArgs = getToolKind(name) === 'native' ? args : getToolRunningArgs(name, args);
-  const hasArgs = Object.keys(runningArgs).length > 0;
+  const hasArgs = Object.keys(args).length > 0;
   strip.className = 'tool-strip tool-strip-running';
   const rowTag = hasArgs ? 'button' : 'div';
   strip.innerHTML = `
@@ -169,7 +162,7 @@ export function toolStripSetRunning(strip, args = {}) {
       <span class="activity-state">Running</span>
       ${hasArgs ? `<span class="tr-chevron">${ICONS.chevronRight}</span>` : ''}
     </${rowTag}>
-    ${hasArgs ? `<div class="tc-item-args" style="display:none">${formatArgsHtml(runningArgs)}</div>` : ''}`;
+    ${hasArgs ? `<div class="tc-item-args" style="display:none">${renderRunningArgs(name, args)}</div>` : ''}`;
 
   if (hasArgs) attachCollapsible(strip, { headerSelector: '.tool-strip-running-row', bodySelector: '.tc-item-args', chevronSelector: '.tr-chevron' });
   else strip.insertAdjacentHTML('beforeend', '<div class="activity-pending">Waiting for the tool to respond…</div>');

@@ -3,8 +3,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 import subprocess
 import threading
-import weakref
 import time
+import weakref
 
 import container_service
 import docker_cli
@@ -56,33 +56,28 @@ def is_active(runtime_id):
 
 
 class Capture:
-    def __init__(self, limit, tail=False):
-        self.limit, self.tail = limit, tail
-        self.first = bytearray()
-        self.last = bytearray()
+    def __init__(self, limit):
+        self.limit = limit
+        self.buffer = bytearray()
         self.total = 0
+
     def add(self, chunk):
         self.total += len(chunk)
-        first_limit = self.limit // 2 if self.tail else self.limit
-        needed = max(0, first_limit - len(self.first))
-        self.first.extend(chunk[:needed])
-        if self.tail:
-            self.last.extend(chunk[needed:])
-            del self.last[:max(0, len(self.last) - self.limit // 2)]
+        remaining = self.limit - len(self.buffer)
+        self.buffer.extend(chunk[:remaining])
+
     def value(self):
-        if self.total > self.limit and self.tail:
-            return bytes(self.first[:-80]) + b'\n[output truncated; redirect to a file for full logs]\n' + bytes(self.last)
-        return bytes(self.first) + bytes(self.last) if self.last else bytes(self.first)
+        return bytes(self.buffer)
 
 
-def docker_operation(runtime_id, argv, payload=b'', timeout=30, cancel=None, limit=8*1024*1024, tail=False):
+def docker_operation(runtime_id, argv, payload=b'', timeout=30, cancel=None, limit=8*1024*1024):
     """Bound both transport output and wall time; never invoke a host shell."""
     container_service.ensure_container(runtime_id)
     storage_safeguards.check(runtime_id)
     command = ['exec', '-i', '--workdir', '/workspace', container_service.container_name(runtime_id), *argv]
     proc = subprocess.Popen(docker_cli.argv(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, **docker_cli._windowless_process_kwargs())
-    output, errors = Capture(limit, tail), Capture(4096)
+    output, errors = Capture(limit), Capture(4096)
     def drain(pipe, capture):
         try:
             while chunk := pipe.read(8192):
@@ -110,7 +105,7 @@ def docker_operation(runtime_id, argv, payload=b'', timeout=30, cancel=None, lim
             interrupted = 'Operation cancelled'
         elif time.monotonic() >= deadline:
             interrupted = 'Operation timed out'
-        elif not tail and output.total > limit:
+        elif output.total > limit:
             interrupted = 'Worker output exceeded limit'
         if time.monotonic() >= next_disk_check:
             try:
@@ -139,6 +134,6 @@ def docker_operation(runtime_id, argv, payload=b'', timeout=30, cancel=None, lim
     if interrupted:
         container_service._invalidate_mcp_pool(runtime_id)
         raise ValueError(interrupted + '; shared runtime interrupted')
-    if output.total > limit and not tail:
+    if output.total > limit:
         raise ValueError('Worker output exceeded limit')
     return proc.returncode, output.value(), errors.value()

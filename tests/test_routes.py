@@ -298,12 +298,9 @@ class TestImageRoutes:
         assert r1.json["ref"] == r2.json["ref"]
 
     def test_other_chat_cannot_serve_uploaded_or_tool_images(self, client):
-        import base64
-        import tool_media
-
         other = store.create("Other")["id"]
         uploaded = client.post(self.url, json={"data": make_png_b64()}).json
-        tool_ref = tool_media.save(self.chat_id, [{"data": base64.b64encode(b"tool image").decode()}])[0]
+        tool_ref = store.save_image(self.chat_id, b"tool image", "image/jpeg")
         for owner, status in [(self.chat_id, 200), (other, 404)]:
             assert client.get(f"/api/conversations/{owner}/images/{uploaded['ref']}").status_code == status
             assert client.get(f"/api/conversations/{owner}/tool-media/{tool_ref}").status_code == status
@@ -319,14 +316,11 @@ class TestImageRoutes:
 
     @pytest.mark.parametrize("scope", ["chat", "folder", "all"])
     def test_deleting_owner_removes_uploaded_and_tool_images(self, client, scope):
-        import base64
-        import tool_media
-
         folder = store.create_folder("Project") if scope == "folder" else None
         if folder:
             store.update(self.chat_id, {"folder_id": folder["id"]})
         upload = client.post(self.url, json={"data": make_png_b64()}).json
-        tool_ref = tool_media.save(self.chat_id, [{"data": base64.b64encode(b"tool image").decode()}])[0]
+        tool_ref = store.save_image(self.chat_id, b"tool image", "image/jpeg")
         path = (f"/api/folders/{folder['id']}" if folder else f"/api/conversations/{self.chat_id}")
         with patch("container_service.stop_container"), patch("container_service.delete_workspace"):
             response = client.post("/api/danger/delete-all") if scope == "all" else client.delete(path)

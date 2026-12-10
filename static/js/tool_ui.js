@@ -1,22 +1,24 @@
-// Shared presentation router. Native tools and external MCP tools own separate UIs.
 import * as mcp from './mcp_tool_ui.js';
-import { nativeAdapterFor, bindNativeActions } from './native_tools/index.js';
+import { formatArgsHtml } from './tool_format.js';
+import { escapeHtml } from './format.js';
 
-export { formatArgsHtml } from './tool_format.js';
-
-export const getToolDisplayLabel = (name, args = {}) => nativeAdapterFor(name)?.label(args) ?? mcp.getToolDisplayLabel(name, args);
-export const getToolUsingLabel = name => nativeAdapterFor(name)?.usingLabel ?? mcp.getToolUsingLabel(name);
-export const visibleToolArgs = (name, args = {}) => nativeAdapterFor(name) ? args : mcp.visibleToolArgs(name, args);
-export const renderToolResultHtml = (result, name = null, args = {}) => nativeAdapterFor(name)?.renderResult(result, args) ?? mcp.renderToolResultHtml(result, name, args);
-
-export const getToolKind = name => nativeAdapterFor(name) ? 'native' : 'mcp';
-export const getToolOutcome = (name, result) => nativeAdapterFor(name)?.status(result) ?? null;
-export const getToolRunningArgs = (name, args) => nativeAdapterFor(name) ? {} : args;
-export const getToolIcon = (name, icons, tools, settings) => nativeAdapterFor(name)?.icon ?? mcp.getToolIcon(name, icons, tools, settings);
-export function renderToolBody(name, args, result) {
-  const native = nativeAdapterFor(name);
-  return native ? `<div class="native-tool-body">${native.renderBody(args, result)}</div>` : mcp.renderToolBody(name, args, result);
+const nativeTools = new Set(['read', 'bash', 'edit', 'write', 'update_memory']);
+const isNative = name => nativeTools.has(name);
+function rawBlock(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  return `<pre class="tr-result">${escapeHtml(text ?? '')}</pre>`;
 }
-export function bindToolActions(element, name, args) {
-  bindNativeActions(element, name, args);
+
+export { formatArgsHtml };
+
+export const getToolDisplayLabel = (name, args = {}) => isNative(name) ? name : mcp.getToolDisplayLabel(name, args);
+export const getToolUsingLabel = name => isNative(name) ? '' : mcp.getToolUsingLabel(name);
+export const getToolIcon = (name, icons, tools, settings) => isNative(name) ? icons.toolDefault : mcp.getToolIcon(name, icons, tools, settings);
+export const renderRunningArgs = (name, args) => isNative(name) ? rawBlock(args) : formatArgsHtml(args);
+
+export function renderToolBody(name, args, result) {
+  if (!isNative(name)) return mcp.renderToolBody(name, args, result);
+  return `
+    <div class="tr-section"><div class="tr-section-label">Request</div>${rawBlock(args)}</div>
+    <div class="tr-section"><div class="tr-section-label">Return</div>${rawBlock(result)}</div>`;
 }

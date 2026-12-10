@@ -67,11 +67,11 @@ def visual_preview(target, meta, req):
             return {**meta, 'content': None, 'previewable': False, 'preview_error': str(exc)}
         return {**meta, 'content': None, 'previewable': True, 'preview_kind': 'pdf'}
     # Load the trusted sibling explicitly: Python -I excludes the script directory.
-    spec = importlib.util.spec_from_file_location('virtus_view_worker', Path(__file__).with_name('sandbox_tools.py'))
+    spec = importlib.util.spec_from_file_location('virtus_visual_worker', Path(__file__).with_name('sandbox_tools.py'))
     viewer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(viewer)
     try:
-        result = viewer.view(target, req.get('range'))
+        result = viewer.visual_preview(target, req.get('range'))
     except Exception as exc:
         return {**meta, 'content': None, 'previewable': False, 'preview_error': str(exc)[:1000]}
     kind = 'notebook' if target.suffix.lower() == '.ipynb' else 'image'

@@ -1,4 +1,4 @@
-// One bounded, escaped source view for workspace previews and native View results.
+// Bounded, escaped source display for workspace previews.
 import { escapeHtml, fileExtension } from './format.js';
 
 const LANGUAGES = {
@@ -10,7 +10,7 @@ const LANGUAGES = {
 const MAX_CHARS = 128 * 1024;
 const MAX_LINES = 2000;
 
-export function renderSource(content = '', { numbered = false, filename = '' } = {}) {
+export function renderSource(content = '', { filename = '' } = {}) {
   const text = String(content ?? '');
   const bounded = text.slice(0, MAX_CHARS).replace(/\r\n?/g, '\n');
   const lines = (bounded.endsWith('\n') ? bounded.slice(0, -1) : bounded).split('\n', MAX_LINES + 1);
@@ -21,12 +21,9 @@ export function renderSource(content = '', { numbered = false, filename = '' } =
   const highlight = language && bounded.length <= 32000 && lines.length <= 400 && highlighter?.getLanguage(language);
   let digits = 2;
   const rows = lines.slice(0, MAX_LINES).map((line, index) => {
-    const match = numbered ? line.match(/^(\d+): (.*)$/) : null;
-    if (numbered && !match) return `<div class="source-note">${escapeHtml(line)}</div>`;
-    const number = match ? match[1] : String(index + 1);
-    const code = match ? match[2] : line;
+    const number = String(index + 1);
     digits = Math.max(digits, number.length);
-    const html = highlight ? highlighter.highlight(code, { language, ignoreIllegals: true }).value : escapeHtml(code);
+    const html = highlight ? highlighter.highlight(line, { language, ignoreIllegals: true }).value : escapeHtml(line);
     return `<div class="source-line"><span class="source-line-number" aria-hidden="true">${number}</span><code>${html || '\u200b'}</code></div>`;
   }).join('');
   return `<div class="source-view" tabindex="0" role="region" aria-label="File contents" style="--line-number-ch:${digits}ch">${rows}${shortened ? '<div class="source-note" role="status">Preview shortened. Open or download the file for the full contents.</div>' : ''}</div>`;

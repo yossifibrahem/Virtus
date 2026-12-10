@@ -538,9 +538,7 @@ async function processSSEEvent(evt, ctx) {
     if (ctx.contentEl) finalizeStreamingMessage(ctx.contentEl, ctx.accText);
 
     const strip = stripForToolEvent(ctx, evt);
-    // Pass no displayName — renderer.js derives the label via getToolDisplayLabel()
-    // which consults the tool_adapters/ system (each adapter declares its own labelArg).
-    if (strip) toolStripFinalize(strip, evt.name, evt.args || {}, evt.media?.length ? { text: evt.result || '', media: evt.media } : evt.result || '');
+    if (strip) toolStripFinalize(strip, evt.name, evt.args || {}, evt.result);
     ctx.toolResultIndex++;
 
     const committedPartial = commitRuntimeAssistantPartial(ctx);

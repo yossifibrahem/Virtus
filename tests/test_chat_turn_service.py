@@ -26,8 +26,11 @@ def test_image_fallback_preserves_history_and_covers_tool_rounds(tmp_virtus, mon
     original = copy.deepcopy(messages)
     monkeypatch.setattr(svc, 'openai_client', lambda body: MagicMock())
     monkeypatch.setattr(svc, '_inject_memory', lambda messages: messages)
+    image = {'type': 'image', 'data': make_png_b64(), 'mimeType': 'image/png'}
     monkeypatch.setattr(svc.builtin_tools, 'invoke', lambda *a: {
-        'text': 'Page 1: extracted PDF text', 'images': [{'data': make_png_b64()}, {'data': make_png_b64()}]})
+        'content': [{'type': 'text', 'text': 'Read image file'}, image],
+        'structuredContent': {**image, 'note': 'Read image file'},
+    })
     requests, events = [], []
     def stream(*args, **kwargs):
         requests.append(copy.deepcopy({k: v for k, v in kwargs.items() if k != 'cancel_event'}))
@@ -35,7 +38,7 @@ def test_image_fallback_preserves_history_and_covers_tool_rounds(tmp_virtus, mon
             yield {'type': 'error', 'code': 'image_inputs_unsupported', 'message': 'Unsupported images'}
         elif len(requests) == 2:
             yield {'type': 'tool_calls', 'calls': [{'id': 'one', 'function': {
-                'name': 'view', 'arguments': '{"path":"document.pdf"}'}}]}
+                'name': 'read', 'arguments': '{"path":"picture.png"}'}}]}
         else:
             yield {'type': 'text', 'content': 'Answer from text'}
     monkeypatch.setattr(svc.stream_module, 'stream_chat_completion', stream)
@@ -52,12 +55,16 @@ def test_image_fallback_preserves_history_and_covers_tool_rounds(tmp_virtus, mon
             assert (message.get('content') or '').count('Image unavailable') <= 1
         assert request['model'] == 'local-model' and request['temperature'] == .3
         assert request['tools'] == requests[0]['tools']
-    assert 'extracted PDF text' in requests[2]['messages'][-2]['content']
+    assert 'Read image file' in requests[2]['messages'][-2]['content']
     assert 'Image unavailable' in requests[2]['messages'][-1]['content']
     saved = store.load(conv['id'])
     assert saved['messages'][:3] == original
     assert messages == original
-    assert saved['messages'][-2]['_tool_media']
+    assert saved['messages'][-2]['_tool_media'] == [ref]
+    event = next(event for event in events if event['type'] == 'tool_result')
+    assert event in saved['displayLog']
+    url = f'/api/conversations/{conv["id"]}/tool-media/{ref}'
+    assert event['result']['content'][1]['data'] == event['result']['structuredContent']['data'] == url
     assert saved['messages'][-1]['content'] == 'Answer from text'
     assert len([e for e in events if e['type'] == 'status']) == 1
     assert [e for e in events if e['type'] == 'status'][0] in saved['displayLog']
@@ -88,7 +95,7 @@ def test_image_fallback_does_not_loop_or_retry_after_output(tmp_virtus, monkeypa
     def stream(*args, **kwargs):
         calls.append(kwargs)
         if mode in {'text', 'reasoning', 'tool_start'}:
-            yield {'type': mode, 'content': 'Partial', 'name': 'view'}
+            yield {'type': mode, 'content': 'Partial', 'name': 'read'}
         if mode == 'cancel':
             cancel.set()
         if mode == 'deadline':
@@ -354,11 +361,11 @@ def test_one_api_client_is_reused_across_tool_iterations(tmp_virtus, monkeypatch
         clients.append(current)
         if len(clients) == 1:
             yield {'type': 'tool_calls', 'calls': [{'id': 'one', 'function': {
-                'name': 'view', 'arguments': '{"path":"x"}'}}]}
+                'name': 'read', 'arguments': '{"path":"x"}'}}]}
         else:
             yield {'type': 'text', 'content': 'Done'}
     monkeypatch.setattr(svc.stream_module, 'stream_chat_completion', stream)
-    monkeypatch.setattr(svc.builtin_tools, 'invoke', lambda *a: {'text': 'File'})
+    monkeypatch.setattr(svc.builtin_tools, 'invoke', lambda *a: {'content': [{'type': 'text', 'text': 'File'}]})
     svc.run_persistent_chat_turn({'conv_id': conv['id']}, threading.Event(), 'reuse-test', lambda event: None)
     assert clients == [client, client]
     create.assert_called_once()
@@ -379,7 +386,7 @@ def test_tool_batches_always_have_matching_results(tmp_virtus, monkeypatch, mode
     monkeypatch.setattr(svc, '_inject_memory', lambda messages: messages)
     monkeypatch.setattr(svc.mcp_service, 'get_persistent_pool', lambda runtime: pool)
     native = mode in {'cancel_native', 'invalid_native'}
-    name = 'view' if native else 'external'
+    name = 'read' if native else 'external'
     calls = [{'id': str(i), 'function': {'name': name, 'arguments': '{bad' if mode.startswith('invalid') else '{}'}}
              for i in range(2)]
     requests = []
@@ -392,7 +399,7 @@ def test_tool_batches_always_have_matching_results(tmp_virtus, monkeypatch, mode
             yield {'type': 'text', 'content': 'Finished'}
     def invoke(*args):
         cancel.set()
-        return {'text': 'first result'}
+        return {'content': [{'type': 'text', 'text': 'first result'}]}
     def approval(*args):
         cancel.set()
         return False
@@ -495,7 +502,7 @@ def test_memory_context_refreshes_without_accumulating_across_tool_rounds(tmp_vi
 
     def invoke(*args):
         svc.memory_service.update('Current fact', svc.memory_service.snapshot()['revision'])
-        return {'text': 'ok'}
+        return {'content': [{'type': 'text', 'text': 'ok'}]}
 
     monkeypatch.setattr(svc, 'openai_client', lambda body: MagicMock())
     monkeypatch.setattr(svc.stream_module, 'stream_chat_completion', stream)
