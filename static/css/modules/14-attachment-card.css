@@ -1,6 +1,5 @@
 /* Attachment cards shared by the composer and message history. */
 
-/* ─── Base card ───────────────────────────────────────────────────────────── */
 .attachment-card {
   position: relative;
   flex: none;
@@ -15,8 +14,8 @@
 }
 
 
-/* ─── Image variant ───────────────────────────────────────────────────────── */
-.msg-attachments-grid .attachment-card--image {
+/* Image attachments */
+button.attachment-card--image {
   cursor: zoom-in;
 }
 
@@ -30,14 +29,17 @@
   border-radius: inherit;
 }
 
-
-/* ─── File variant ────────────────────────────────────────────────────────── */
+/* File attachments */
 .attachment-card--file {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   align-items: center;
   padding: 8px;
+  text-align: start;
+}
+
+div.attachment-card--file {
   cursor: default;
 }
 
@@ -84,7 +86,7 @@
   font-weight: 500;
 }
 
-/* ─── Remove button ───────────────────────────────────────────────────────── */
+/* Composer remove button */
 .attachment-card-remove {
   position: absolute;
   top: -6px;
@@ -121,4 +123,23 @@
 
 @media (hover: none) {
   .attachment-card-remove { opacity: 1; pointer-events: auto; width: 28px; height: 28px; }
+}
+
+/* Image preview modal */
+.attachment-image-modal {
+  max-width: 1280px;
+  height: calc(100dvh - 48px);
+}
+
+#attachment-image-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#attachment-image-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }

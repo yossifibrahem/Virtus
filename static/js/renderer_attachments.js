@@ -3,6 +3,7 @@
 import { createAttachmentCard } from './attachment_card.js';
 import { createElement } from './dom.js';
 import { applyMarkdown } from './markdown.js';
+import { openModal } from './ui.js';
 
 export function normalizeContentAttachments(content = {}) {
   return Array.isArray(content?.attachments) ? content.attachments.filter(entry => entry?.kind) : [];
@@ -16,19 +17,26 @@ export function createAttachmentsGrid(content, { className = '', edit = false } 
   if (className) classes.push(className);
 
   const attachmentsWrap = createElement('div', { className: classes.join(' ') });
-  attachments.forEach(attachment => attachmentsWrap.appendChild(renderAttachmentCard(attachment, { edit })));
+  attachments.forEach(attachment => {
+    const onOpen = attachment.kind === 'image'
+      ? attachment.url && openImagePreview
+      : attachment.path && openFilePreview;
+    attachmentsWrap.appendChild(createAttachmentCard(attachment, { edit, onOpen }));
+  });
   return attachmentsWrap;
 }
 
-function renderAttachmentCard(attachment, { edit }) {
-  const card = createAttachmentCard(attachment, { edit });
-  if (attachment.kind === 'image') {
-    card.title = attachment.name ? `Open ${attachment.name}` : 'Open image';
-    card.addEventListener('click', () => {
-      if (attachment.url) window.open(attachment.url, '_blank');
-    });
-  }
-  return card;
+function openImagePreview(attachment) {
+  const name = attachment.name || 'Image attachment';
+  const image = document.getElementById('attachment-image-preview');
+  document.getElementById('attachment-image-title').textContent = name;
+  image.alt = name;
+  image.src = attachment.url;
+  openModal('attachment-image-modal');
+}
+
+function openFilePreview({ path }) {
+  document.dispatchEvent(new CustomEvent('virtus:open-workspace-file', { detail: { path } }));
 }
 
 export function getRawText(content) {

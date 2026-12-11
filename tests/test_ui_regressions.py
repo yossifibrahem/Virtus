@@ -17,6 +17,62 @@ def run_node(script):
     assert result.returncode == 0, result.stderr
 
 
+def test_chat_attachments_open_in_the_modal_or_file_panel():
+    run_node(r'''
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+
+const preview = {}, title = {};
+const targets = {'attachment-image-preview': preview, 'attachment-image-title': title};
+const events = [];
+globalThis.CustomEvent = class {
+  constructor(type, {detail}) { Object.assign(this, {type, detail}); }
+};
+globalThis.document = {
+  getElementById: id => targets[id],
+  dispatchEvent: event => events.push([event.type, event.detail]),
+  createElement: tag => ({tag, children: [], attrs: {},
+    setAttribute(name, value) { this.attrs[name] = value; },
+    appendChild(child) { this.children.push(child); },
+    addEventListener(event, callback) { assert.equal(event, 'click'); this.click = callback; },
+  }),
+};
+const stubs = {
+  './markdown.js': 'export function applyMarkdown() {}',
+  './icons.js': 'export const ICONS = {}',
+  './ui.js': 'export function openModal(id) { globalThis.openedModal = id; }',
+};
+const modules = new Map();
+function load(name) {
+  if (!modules.has(name)) {
+    modules.set(name, new vm.SourceTextModule(stubs[name] ?? readFileSync(`static/js/${name}`, 'utf8')));
+  }
+  return modules.get(name);
+}
+const renderer = load('renderer_attachments.js');
+await renderer.link(load);
+await renderer.evaluate();
+const [image, file, fileWithoutPath] = renderer.namespace.createAttachmentsGrid({
+  attachments: [
+    {kind: 'image', name: 'photo.png', url: '/images/photo.png'},
+    {kind: 'file', name: 'report.pdf', path: '/workspace/uploads/report.pdf'},
+    {kind: 'file', name: 'report.pdf'},
+  ],
+}).children;
+assert.equal(image.tag, 'button');
+image.click();
+assert.equal(globalThis.openedModal, 'attachment-image-modal');
+assert.equal(preview.src, '/images/photo.png');
+assert.equal(preview.alt, 'photo.png');
+assert.equal(title.textContent, 'photo.png');
+assert.equal(file.tag, 'button');
+file.click();
+assert.deepEqual(events, [['virtus:open-workspace-file', {path: '/workspace/uploads/report.pdf'}]]);
+assert.equal(fileWithoutPath.tag, 'div');
+''')
+
+
 def test_nested_chat_branches_keep_separate_display_and_model_histories():
     run_node(r'''
 import assert from 'node:assert/strict';
