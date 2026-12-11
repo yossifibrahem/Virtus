@@ -108,13 +108,16 @@ and separately include Docker workspace volumes. The database backup includes ch
 
 MCP servers are configured in `~/.virtus/mcp.json` (or the path set by `VIRTUS_MCP_CONFIG_FILE`). The settings panel can read and write this file from the browser.
 
-All MCP servers run inside the active chat or folder's Docker sandbox with the workspace mounted at `/workspace`. Use `/workspace`-relative paths in server arguments.
+Virtus launches MCP commands inside the active chat or folder's Docker sandbox with the workspace mounted at `/workspace`. Use `/workspace`-relative paths in server arguments. For a hosted MCP server, set `url` to connect through the sandbox's bundled `mcp-remote` bridge. A configured `command` takes precedence over `url`.
 
 **Example `mcp.json`:**
 
 ```json
 {
   "mcpServers": {
+    "exa": {
+      "url": "https://mcp.exa.ai/mcp"
+    },
     "example": {
       "command": "node",
       "args": ["/workspace/server.js"],

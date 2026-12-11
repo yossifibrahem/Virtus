@@ -15,9 +15,25 @@ import sys
 import threading
 import time
 import types
+from unittest.mock import patch
+
 import pytest
 
 import mcp_service
+
+
+@pytest.mark.parametrize("server_config, expected_launch", [
+    ({"url": "https://mcp.exa.ai/mcp"}, ("mcp-remote", ["https://mcp.exa.ai/mcp"])),
+    ({"url": "https://mcp.exa.ai/mcp", "command": "node", "args": ["server.js"]},
+     ("node", ["server.js"])),
+])
+def test_server_url_uses_sandbox_bridge_unless_command_is_explicit(server_config, expected_launch):
+    with patch("container_service.ensure_container"), patch(
+        "container_service.wrap_command_for_exec", return_value=("docker", [])
+    ) as wrap:
+        mcp_service._build_server_params("exa", server_config, conv_id="chat")
+
+    wrap.assert_called_once_with("chat", *expected_launch, env={"PWD": "/workspace"})
 
 
 def test_windowed_app_routes_mcp_stderr_to_valid_sink(monkeypatch):

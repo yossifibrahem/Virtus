@@ -142,6 +142,10 @@ def _build_server_params(
         "args": server_config.get("args", []),
         "env": env,
     }
+    url = server_config.get("url")
+    if not params["command"] and isinstance(url, str) and url.strip():
+        params.update(command="mcp-remote", args=[url.strip()])
+
     apply_workspace_process_options(
         params,
         env,
