@@ -5,6 +5,7 @@ import { createElement, setVisible } from './dom.js';
 import { ICONS } from './icons.js';
 import { state } from './state.js';
 import { messagesEl, createMessageRow } from './renderer_core.js';
+import { summarizeActivity } from './builtin_tool_ui.js';
 
 export function attachCollapsible(block, { headerSelector, bodySelector, chevronSelector, markManualToggle = false }) {
   const header = block.querySelector(headerSelector);
@@ -44,19 +45,6 @@ export function isGroupableBlock(el) {
   );
 }
 
-function getBlockLabel(el) {
-  if (!el) return '';
-  if (el.classList.contains('thinking-block')) {
-    return el.querySelector('.thinking-label')?.textContent?.trim() || 'Thinking';
-  }
-  if (!el.classList.contains('tool-strip')) return '';
-  const name = el.dataset.displayName || el.dataset.toolName || 'tool';
-  if (el.classList.contains('tool-strip-using')) return name;
-  if (el.classList.contains('tool-strip-running')) return name;
-  if (el.classList.contains('tool-strip-approval')) return name;
-  return el.querySelector('.tr-tool-name')?.textContent?.trim() || name;
-}
-
 function isBlockActive(el) {
   if (el.classList.contains('thinking-block')) return el.classList.contains('thinking-streaming');
   if (el.classList.contains('tool-strip')) {
@@ -72,15 +60,24 @@ let activitySequence = 0;
 export function updateGroupLabel(group) {
   if (!group) return;
   const elements = [...group.querySelector('.group-body').children].filter(isGroupableBlock);
-  const activeBlock = group.dataset.finished === 'true' ? null : elements.findLast(isBlockActive);
+  // Multiple calls can be queued together, but only one runs at a time.
+  const activeBlock = group.dataset.finished === 'true' ? null
+    : elements.find(el => el.classList.contains('tool-strip-running')) ?? elements.findLast(isBlockActive);
   const processing = group.dataset.processing === 'true';
   const thinking = activeBlock?.classList.contains('thinking-block');
   group.hidden = elements.length === 0 && !processing;
   const busy = !!activeBlock || processing;
+  const summary = summarizeActivity(elements.map(el => el.dataset));
+  group.classList.toggle('tool-activity-group', elements.some(el => el.classList.contains('native-tool')));
   group.classList.toggle('group-active', busy);
-  group.querySelector('.group-label').textContent = activeBlock
-    ? (thinking ? 'Thinking' : getBlockLabel(activeBlock))
-    : (processing ? 'Working' : 'Work log');
+  const label = activeBlock
+    ? (thinking ? 'Thinking' : activeBlock.dataset.displayName || activeBlock.dataset.toolName || 'tool')
+    : summary || (processing ? 'Working' : 'Work log');
+  const labelEl = group.querySelector('.group-label');
+  if (labelEl.textContent !== label) {
+    labelEl.textContent = label;
+    labelEl.title = label;
+  }
   const emblem = group.querySelector('.group-emblem');
   // Keep the same spinner node across activity changes so its motion stays steady.
   const iconState = busy ? 'busy' : 'idle';
@@ -88,7 +85,6 @@ export function updateGroupLabel(group) {
     emblem.dataset.state = iconState;
     emblem.innerHTML = busy ? '<span class="group-progress"></span>' : ICONS.layers;
   }
-
 }
 
 // Only the latest log in the visible assistant turn represents ongoing work.

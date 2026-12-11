@@ -6,7 +6,7 @@ import { state } from './state.js';
 import { escapeHtml } from './format.js';
 import {
   getToolDisplayLabel, getToolUsingLabel, formatArgsHtml, renderToolBody, getToolIcon,
-  renderRunningArgs,
+  getBuiltinToolHeader, renderRunningArgs,
 } from './tool_ui.js';
 import { scrollToBottom } from './renderer_core.js';
 import { prepareAssistantRow, attachCollapsible, tryGroupBlock, updateGroupLabel, setWorkLogProcessing } from './renderer_groups.js';
@@ -15,25 +15,45 @@ function getToolIconSvg(toolName) {
   return getToolIcon(toolName, ICONS, state.mcpTools, state.mcpServerSettings);
 }
 
-function applyToolResultStrip(strip, toolName, args, result, displayName = '') {
-  const expanded = !state.hideToolBlocks;
-  const label = getToolDisplayLabel(toolName, args) || displayName;
+const builtinStatusLabels = { queued: 'Queued', failed: 'Failed' };
 
-  strip.className = `tool-strip tool-strip-result tool-inline${expanded ? ' open' : ''}`;
+function renderBuiltinHeaderDetails(header) {
+  if (!header) return '';
+  const { subject, status, changes } = header;
+  const statusText = builtinStatusLabels[status];
+  return `
+    ${subject ? `<span class="native-tool-subject">${escapeHtml(subject)}</span>` : ''}
+    ${changes ? `<span class="native-tool-changes">+${changes.added} −${changes.removed}</span>` : ''}
+    ${statusText ? `<span class="native-tool-status ${status}">${statusText}</span>` : ''}
+    ${status === 'running' ? '<span class="native-tool-progress group-progress" aria-hidden="true"></span>' : ''}`;
+}
+
+function applyToolResultStrip(strip, toolName, args, result, displayName = '') {
+  const builtin = getBuiltinToolHeader(toolName, args, 'result', result);
+  const manuallyToggled = builtin && strip.dataset.manualToggle === '1';
+  const expanded = manuallyToggled ? strip.classList.contains('open') : !state.hideToolBlocks;
+  const restoreFocus = builtin && strip.contains(document.activeElement);
+  const label = builtin?.label || getToolDisplayLabel(toolName, args) || displayName;
+  const title = builtin?.title || label;
+
+  strip.className = `tool-strip tool-strip-result tool-inline${builtin ? ' native-tool' : ''}${expanded ? ' open' : ''}`;
   strip.dataset.toolName = toolName;
+  if (builtin) strip.dataset.toolStatus = builtin.status;
   strip.innerHTML = `
-    <button class="tr-summary" title="${escapeHtml(label)}">
-      <span class="tr-chevron">${expanded ? ICONS.chevronDown : ICONS.chevronRight}</span>
-      <span class="tool-icon">${getToolIconSvg(toolName)}</span>
+    <button class="tr-summary" title="${escapeHtml(title)}">
+      <span class="tr-chevron" aria-hidden="true">${ICONS.chevronRight}</span>
+      <span class="tool-icon" aria-hidden="true">${getToolIconSvg(toolName)}</span>
       <span class="tr-tool-name">${escapeHtml(label)}</span>
+      ${renderBuiltinHeaderDetails(builtin)}
     </button>
-    <div class="tr-body" style="${expanded ? '' : 'display:none'}">${renderToolBody(toolName, args, result)}</div>`;
+    <div class="tr-body" ${builtin ? 'tabindex="0" role="region" aria-label="Tool details"' : ''} style="${expanded ? '' : 'display:none'}">${renderToolBody(toolName, args, result)}</div>`;
 
   attachCollapsible(strip, {
     headerSelector:  '.tr-summary',
     bodySelector:    '.tr-body',
     chevronSelector: '.tr-chevron',
   });
+  if (restoreFocus) strip.querySelector('.tr-summary')?.focus({ preventScroll: true });
 }
 
 function popApprovalOutOfGroup(strip) {
@@ -72,13 +92,15 @@ function regroupToolStrip(strip) {
 /** Creates the strip in "using" state and appends it to the current assistant row. */
 export function createToolStrip(toolName, displayName = '') {
   const row = prepareAssistantRow();
-  const strip = createElement('div', { className: 'tool-strip tool-strip-using' });
+  const builtin = getBuiltinToolHeader(toolName, {}, 'queued');
+  const strip = createElement('div', { className: `tool-strip tool-strip-using${builtin ? ' native-tool' : ''}` });
   strip.dataset.toolName = toolName;
-  const usingLabel = getToolUsingLabel(toolName) || displayName || toolName;
+  const usingLabel = builtin?.label || getToolUsingLabel(toolName) || displayName || toolName;
   strip.dataset.displayName = usingLabel;
   strip.innerHTML = `
-    <span class="tool-icon">${getToolIconSvg(toolName)}</span>
-    <span class="tui-name">${escapeHtml(usingLabel)}</span>`;
+    <span class="tool-icon" aria-hidden="true">${getToolIconSvg(toolName)}</span>
+    <span class="tui-name">${escapeHtml(usingLabel)}</span>
+    ${renderBuiltinHeaderDetails(builtin)}`;
   row.appendChild(strip);
   tryGroupBlock(strip);
   setWorkLogProcessing(true);
@@ -148,21 +170,32 @@ export function toolStripSetApproval(strip, name, args, onDecision) {
 export function toolStripSetRunning(strip, args = {}) {
   restorePoppedApproval(strip);
   const name = strip.dataset.toolName || '';
-  const displayName = getToolDisplayLabel(name, args);
-  strip.dataset.displayName = displayName;
+  const builtin = getBuiltinToolHeader(name, args, 'running');
+  const displayName = builtin?.label || getToolDisplayLabel(name, args);
+  const title = builtin?.title || displayName;
+  strip.dataset.displayName = builtin?.activity || displayName;
   const hasArgs = Object.keys(args).length > 0;
-  strip.className = 'tool-strip tool-strip-running';
+  strip.className = `tool-strip tool-strip-running${builtin ? ' native-tool' : ''}`;
   const rowTag = hasArgs ? 'button' : 'div';
   strip.innerHTML = `
-    <${rowTag} class="tool-strip-running-row" ${hasArgs ? 'type="button"' : ''}>
-      <span class="tool-icon">${getToolIconSvg(name)}</span>
+    <${rowTag} class="tool-strip-running-row" ${hasArgs ? 'type="button"' : ''} title="${escapeHtml(title)}">
+      <span class="tool-icon" aria-hidden="true">${getToolIconSvg(name)}</span>
       <span class="tui-name">${escapeHtml(displayName)}</span>
-      ${hasArgs ? `<span class="tr-chevron">${ICONS.chevronRight}</span>` : ''}
+      ${renderBuiltinHeaderDetails(builtin)}
+      ${hasArgs ? `<span class="tr-chevron" aria-hidden="true">${ICONS.chevronRight}</span>` : ''}
     </${rowTag}>
-    ${hasArgs ? `<div class="tc-item-args" style="display:none">${renderRunningArgs(name, args)}</div>` : ''}`;
+    ${hasArgs ? `<div class="tc-item-args" ${builtin ? 'tabindex="0" role="region" aria-label="Tool request"' : ''} style="display:none">${renderRunningArgs(name, args)}</div>` : ''}`;
 
-  if (hasArgs) attachCollapsible(strip, { headerSelector: '.tool-strip-running-row', bodySelector: '.tc-item-args', chevronSelector: '.tr-chevron' });
-  else strip.insertAdjacentHTML('beforeend', '<div class="activity-pending">Waiting for the tool to respond…</div>');
+  if (hasArgs) {
+    attachCollapsible(strip, {
+      headerSelector: '.tool-strip-running-row',
+      bodySelector: '.tc-item-args',
+      chevronSelector: '.tr-chevron',
+      markManualToggle: Boolean(builtin),
+    });
+  } else if (!builtin) {
+    strip.insertAdjacentHTML('beforeend', '<div class="activity-pending">Waiting for the tool to respond…</div>');
+  }
   updateGroupLabel(strip.closest('.block-group'));
   scrollToBottom();
 }

@@ -405,6 +405,8 @@ await apply({type:'text',content:' final'},ctx);
 await apply({type:'tool_start',name:'view'},ctx);
 await apply({type:'tool_start',name:'external'},ctx);
 await apply({type:'tool_running',name:'view'},ctx);
+reattachRuntime({turn,ctx});
+assert.equal(running.at(-1),ctx.toolStrips[0],'Reattaching restores the running tool on the rebuilt strip');
 await apply({type:'tool_result',name:'view',result:'file'},ctx);
 assert.equal(frames.size,0,'Tool boundaries cancel stale partial Markdown renders');
 await apply({type:'tool_approval_required',name:'external',call_id:'one',args:{}},ctx);
@@ -682,6 +684,7 @@ def test_stacked_activity_preserves_independent_disclosures_during_updates():
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {summarizeActivity} from './static/js/builtin_tool_ui.js';
 class Element {
  constructor(classes=[]) { this.classes=new Set(classes); this.dataset={}; this.attrs={}; this.events={}; this.children=[]; this.textContent=''; this.style={}; this.classList={contains:c=>this.classes.has(c),toggle:(c,on)=>{const enabled=on??!this.classes.has(c); enabled?this.classes.add(c):this.classes.delete(c); return enabled;}}; }
  setAttribute(k,v){this.attrs[k]=v;}
@@ -693,8 +696,9 @@ const makeBlock=(classes,label)=>{
  return {block,header,body};
 };
 const thought=makeBlock(['thinking-block'],'Thought process');
-const tool=makeBlock(['tool-strip','tool-strip-running'],'Bash · echo hello');
-tool.block.dataset={toolName:'bash',displayName:'Bash · echo hello'};
+const runningLabel='Running a command';
+const tool=makeBlock(['tool-strip','tool-strip-running'],runningLabel);
+tool.block.dataset={toolName:'bash',displayName:runningLabel};
 const body=new Element();body.children=[thought.block,tool.block];
 const selectors=['.group-label','.group-emblem'];
 const nodes=Object.fromEntries(selectors.map(s=>[s,new Element()]));nodes['.group-body']=body;
@@ -706,7 +710,8 @@ const mod=new vm.SourceTextModule(readFileSync('static/js/renderer_groups.js','u
 const deps={
  './dom.js':{createElement:()=>new Element(),setVisible:(el,on)=>{el.style.display=on?'block':'none';}},
  './icons.js':{ICONS:{chevronRight:'right',layers:'layers',bulb:'bulb'}},'./state.js':{state:{}},
- './renderer_core.js':{messagesEl:()=>messages,createMessageRow:()=>null}
+ './renderer_core.js':{messagesEl:()=>messages,createMessageRow:()=>null},
+ './builtin_tool_ui.js':{summarizeActivity}
 };
 await mod.link(name=>new vm.SyntheticModule(Object.keys(deps[name]),function(){for(const [key,value] of Object.entries(deps[name]))this.setExport(key,value);},{context}));
 await mod.evaluate();
@@ -715,7 +720,10 @@ for(const {block} of [thought,tool]) attachCollapsible(block,{headerSelector:'.h
 thought.header.events.click();tool.header.events.click();update(group);
 assert.equal(thought.body.style.display,'block');assert.equal(tool.body.style.display,'block');
 assert.equal(thought.header.attrs['aria-expanded'],'true');assert.equal(tool.header.attrs['aria-expanded'],'true');
-assert.equal(nodes['.group-label'].textContent,'Bash · echo hello');
+const queued=new Element(['tool-strip','tool-strip-using']);queued.dataset.displayName='Read a file';
+body.children.push(queued);update(group);
+assert.equal(nodes['.group-label'].textContent,runningLabel);
+body.children.pop();
 tool.block.classList.toggle('tool-strip-running',false);update(group);
 assert.equal(nodes['.group-label'].textContent,'Work log');
 assert.equal(thought.block.classList.contains('open'),true);assert.equal(tool.block.classList.contains('open'),true);
@@ -732,7 +740,7 @@ assert.equal(nodes['.group-label'].textContent,'Working');assert.equal(group.hid
 body.children=[thought.block];thought.block.classList.toggle('thinking-streaming',true);update(group);
 assert.equal(nodes['.group-label'].textContent,'Thinking');assert(nodes['.group-emblem'].innerHTML.includes('group-progress'));
 body.children.push(tool.block);tool.block.classList.toggle('tool-strip-running',true);update(group);
-assert.equal(nodes['.group-label'].textContent,'Bash · echo hello');
+assert.equal(nodes['.group-label'].textContent,runningLabel);
 tool.block.querySelector=s=>s==='.thinking-icon, .tool-icon'?{innerHTML:'bash-icon'}:null;update(group);
 assert(nodes['.group-emblem'].innerHTML.includes('group-progress'));
 assert(!nodes['.group-emblem'].innerHTML.includes('bash-icon'));
@@ -741,6 +749,14 @@ assert.equal(nodes['.group-label'].textContent,'Working');assert(nodes['.group-e
 // Finishing (including stop/error cleanup) overrides any stale streaming classes.
 tool.block.classList.toggle('tool-strip-running',true);setWorkLogProcessing(false);
 assert.equal(nodes['.group-label'].textContent,'Work log');assert.equal(nodes['.group-emblem'].innerHTML,'layers');
+tool.block.dataset.toolStatus='done';
+for (const [toolName, toolStatus] of [['read','done'], ['read','done'], ['edit','done'], ['write','failed']]) {
+ const entry=new Element(['tool-strip','native-tool']);
+ Object.assign(entry.dataset,{toolName,toolStatus});body.children.push(entry);
+}
+update(group);
+assert.equal(nodes['.group-label'].textContent,'Edited a file, read files, ran a command, 1 tool failed');
+assert.equal(nodes['.group-emblem'].innerHTML,'layers');
 body.children=[];update(group);assert.equal(group.hidden,true);
 ''')
 
@@ -793,6 +809,7 @@ def test_sequential_blocks_always_group_and_collapse_is_independent_of_tool_deta
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {summarizeActivity} from './static/js/builtin_tool_ui.js';
 const state={};
 function element(classes=[]) {
  const names=new Set(classes);
@@ -807,7 +824,8 @@ const deps={
   const nodes=Object.fromEntries(['.group-header','.activity-workspace','.group-body','.group-label'].map(s=>[s,element()]));
   group.querySelector=s=>nodes[s];return group;
  }},'./state.js':{state},'./icons.js':{ICONS:{layers:'',chevronRight:''}},
- './renderer_core.js':{messagesEl:()=>null,createMessageRow:()=>null}
+ './renderer_core.js':{messagesEl:()=>null,createMessageRow:()=>null},
+ './builtin_tool_ui.js':{summarizeActivity}
 };
 await mod.link(name=>new vm.SyntheticModule(Object.keys(deps[name]),function(){for(const [key,value] of Object.entries(deps[name]))this.setExport(key,value);},{context}));await mod.evaluate();
 for(const collapsed of [false,true])for(const hideDetails of [false,true]) {

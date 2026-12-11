@@ -86,6 +86,7 @@ function createStreamContext(turn, streamId = '') {
     toolStrips:         [],
     toolResultIndex:    0,
     pendingApproval:    null,
+    runningTool:        null,
     disposeApproval:    null,
     assistantDone:      false,
     streamId,
@@ -180,7 +181,8 @@ function reattachRuntime(runtime) {
     ctx.toolStrips.push(createToolStrip(name));
   });
 
-  showPendingApproval(ctx);
+  if (ctx.runningTool) showRunningTool(ctx);
+  else showPendingApproval(ctx);
   setWorkLogProcessing(true);
   scrollToBottom(true);
   return true;
@@ -486,6 +488,17 @@ function showPendingApproval(ctx) {
   });
 }
 
+function showRunningTool(ctx) {
+  const event = ctx.runningTool;
+  const strip = stripForToolEvent(ctx, event);
+  if (strip) toolStripSetRunning(strip, event.args || {});
+}
+
+function clearToolApproval(ctx) {
+  ctx.disposeApproval?.();
+  ctx.disposeApproval = ctx.pendingApproval = null;
+}
+
 /** Apply a server event to the current turn. */
 async function processSSEEvent(evt, ctx) {
   if (evt.type === 'reasoning') {
@@ -516,8 +529,9 @@ async function processSSEEvent(evt, ctx) {
     showPendingApproval(ctx);
 
   } else if (evt.type === 'tool_running') {
-    const strip = stripForToolEvent(ctx, evt);
-    if (strip) toolStripSetRunning(strip, evt.args || {});
+    clearToolApproval(ctx);
+    ctx.runningTool = evt;
+    showRunningTool(ctx);
 
   } else if (evt.type === 'tool_result') {
     if (evt.name === 'update_memory') {
@@ -528,8 +542,8 @@ async function processSSEEvent(evt, ctx) {
       } catch { /* Failed memory calls do not change saved memory. */ }
     }
     cancelPendingRender(ctx);
-    ctx.disposeApproval?.();
-    ctx.pendingApproval = null;
+    clearToolApproval(ctx);
+    ctx.runningTool = null;
     if (ctx.reasoningBodyEl) {
       finalizeThinkingBlock(ctx.reasoningBodyEl, ctx.accReasoning);
       ctx.reasoningBodyEl = null;

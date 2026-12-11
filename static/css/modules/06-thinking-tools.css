@@ -57,3 +57,35 @@ div.tool-strip-running-row { cursor: default; }
 .tr-args { padding: 0; border: none; background: none; white-space: normal; }
 
 :is(.block-group, .tool-strip) .source-view { max-height: none; }
+
+#messages .tool-activity-group > .group-header,
+#messages .tool-activity-group .group-label,
+#messages :is(.native-tool.tool-strip-using, .native-tool .tr-summary, .native-tool .tool-strip-running-row) { font-size: .8rem; }
+.tool-activity-group > .group-header { gap: 8px; }
+.tool-activity-group > .activity-workspace { padding-inline-start: 13px; border-inline-start-color: var(--border); }
+.tool-activity-group > .group-header > .group-chevron { visibility: visible; flex: none; }
+.native-tool.tool-strip-using { flex-wrap: nowrap; }
+.native-tool :is(.tr-summary, .tool-strip-running-row) { padding-inline-end: 4px; color: var(--text2); }
+.native-tool :is(.tr-tool-name, .tui-name) { flex: 0 0 auto; }
+.native-tool-subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline dotted var(--border2); text-underline-offset: 3px; }
+.native-tool :is(.tool-strip-running-row, .tr-summary):is(:hover, :focus-visible) { color: var(--text); }
+.native-tool-status, .native-tool-changes { flex: none; color: var(--text3); font-size: .72rem; }
+.native-tool-changes { font-variant-numeric: tabular-nums; }
+.native-tool-status.failed { color: var(--red); }
+.native-tool-progress { width: 9px; height: 9px; flex: none; }
+.group-body .native-tool .tr-chevron { flex: none; }
+.group-body .native-tool.open .tr-chevron, .group-body .native-tool button:focus-visible > .tr-chevron { visibility: visible; }
+.native-tool .tr-result code { font: inherit; }
+.native-tool :is(.tr-body, .tc-item-args) { overflow-wrap: anywhere; }
+.native-tool :is(.tr-body, .tc-item-args):focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+.native-tool-note { color: var(--text3); font: .68rem var(--font-mono); }
+.native-tool-parts { display: grid; gap: 8px; }
+.native-tool-replacement { min-width: 0; padding-inline-start: 8px; border-inline-start: 1px solid var(--border2); }
+.native-tool-request { margin-bottom: 10px; }
+.native-tool-captured { margin-top: 10px; }
+.native-tool :is(.native-tool-request, .native-tool-captured) > summary { width: fit-content; color: var(--text2); cursor: pointer; }
+.native-tool :is(.native-tool-request, .native-tool-captured)[open] > summary { margin-bottom: 8px; }
+.native-tool-image { display: block; max-width: 100%; max-height: 240px; object-fit: contain; border-radius: var(--radius-sm); }
+.native-tool-diff-added { color: var(--green); }
+.native-tool-diff-removed { color: var(--red); }
+.native-tool-diff-marker { color: var(--text3); }
