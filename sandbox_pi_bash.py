@@ -48,13 +48,20 @@ def reap_descendants():
 def capture_tail(file):
     total_bytes = newlines = line_size = 0
     tail = b''
+    starts_at_boundary = True
     decoder = codecs.getincrementaldecoder('utf-8-sig')('replace')
     while True:
         block = file.read(64 * 1024)
         decoded = decoder.decode(block, final=not block)
         encoded = decoded.encode()
         total_bytes += len(encoded)
-        tail = (tail + encoded)[-2 * MAX_BYTES:]
+        tail += encoded
+        if len(tail) > 4 * MAX_BYTES:
+            start = len(tail) - 2 * MAX_BYTES
+            while tail[start] & 0xc0 == 0x80:
+                start += 1
+            starts_at_boundary = tail[start - 1] == 10
+            tail = tail[start:]
         _, newline, last = decoded.rpartition('\n')
         if newline:
             newlines += decoded.count('\n')
@@ -68,13 +75,27 @@ def capture_tail(file):
     if total_lines <= MAX_LINES and total_bytes <= MAX_BYTES:
         return tail_text, None, None
 
-    clipped = len(tail) < total_bytes
-    if clipped:
+    if not starts_at_boundary:
         _, separator, remaining = tail_text.partition('\n')
         if separator and remaining.strip():
-            clipped = False
             tail_text = remaining
-    lines = tail_text.removesuffix('\n').split('\n')
+    output, output_lines, reason, partial = truncate_tail(tail_text)
+    details = {
+        'content': output, 'truncated': True,
+        'truncatedBy': reason or ('bytes' if total_bytes > MAX_BYTES else 'lines'),
+        'totalLines': total_lines, 'totalBytes': total_bytes,
+        'outputLines': output_lines, 'outputBytes': len(output.encode()),
+        'lastLinePartial': partial, 'firstLineExceedsLimit': False,
+        'maxLines': MAX_LINES, 'maxBytes': MAX_BYTES,
+    }
+    return output, details, line_size
+
+
+def truncate_tail(text):
+    lines = text.removesuffix('\n').split('\n')
+    if len(text.encode()) <= MAX_BYTES and len(lines) <= MAX_LINES:
+        return text, len(lines), None, False
+
     shown = []
     used = 0
     reason = 'lines'
@@ -93,16 +114,9 @@ def capture_tail(file):
             break
         shown.append(line)
         used += len(raw) + separator
-    if len(shown) < MAX_LINES and total_bytes > MAX_BYTES:
-        reason = 'bytes'
-    output = '\n'.join(reversed(shown))
-    details = {
-        'content': output, 'truncated': True, 'truncatedBy': reason, 'totalLines': total_lines,
-        'totalBytes': total_bytes, 'outputLines': len(shown), 'outputBytes': len(output.encode()),
-        'lastLinePartial': partial or (clipped and len(shown) == len(lines)),
-        'firstLineExceedsLimit': False, 'maxLines': MAX_LINES, 'maxBytes': MAX_BYTES,
-    }
-    return output, details, line_size
+    if len(shown) == MAX_LINES:
+        reason = 'lines'
+    return '\n'.join(reversed(shown)), len(shown), reason, partial
 
 
 def full_output(file, path, elapsed, code):
@@ -197,9 +211,10 @@ def run_bash(command, timeout=None):
                 start = truncation['totalLines'] - truncation['outputLines'] + 1
                 end = truncation['totalLines']
                 if truncation['lastLinePartial']:
-                    shown = size_label(truncation['outputBytes'])
-                    size = size_label(last_line_size)
-                    selection = f'last {shown} of line {start} (line is {size})'
+                    shown = size_label(len(output.partition('\n')[0].encode()))
+                    selection = f'last {shown} of line {start}'
+                    if start == end and last_line_size:
+                        selection += f' (line is {size_label(last_line_size)})'
                 else:
                     cap = f' ({size_label(MAX_BYTES)} limit)' if truncation['truncatedBy'] == 'bytes' else ''
                     selection = f'lines {start}-{end} of {end}{cap}'

@@ -1,5 +1,6 @@
 """Native contracts, worker behavior, transport boundaries, and media ordering."""
 import base64
+import io
 import json
 import os
 import threading
@@ -8,6 +9,7 @@ import pytest
 import builtin_tools as native
 import sandbox_runtime
 import sandbox_pi_tools as worker
+from sandbox_pi_bash import capture_tail
 import sandbox_tools
 import container_service
 import store
@@ -16,7 +18,9 @@ import tool_media
 
 @pytest.mark.parametrize('name,args', [
     ('bash', {'command': 'ls', 'timeout': True}), ('read', []),
-    ('read', {'path': 'a', 'offset': '1'}), ('write', {'path': 'a', 'content': 1}),
+    ('read', {'path': 'a', 'offset': '0x10'}), ('write', {'path': 'a', 'content': None}),
+    ('edit', {'path': 'a', 'edits': {'oldText': 'x', 'newText': 'y'}}),
+    ('edit', {'path': 'a', 'edits': '[{"oldText":"x","newText":"y"}]'}),
     ('edit', {'path': 'a', 'edits': [{'oldText': 'x'}]}),
 ])
 def test_validation(name, args):
@@ -34,10 +38,24 @@ def test_pi_schema_shapes():
     assert all('additionalProperties' not in spec for spec in parameters.values())
 
 
+def test_validation_error_omits_request_arguments():
+    result = native.invoke('unused', 'write', {'path': 'file', 'content': ['file contents']})
+    assert result == {
+        'isError': True,
+        'content': [{'type': 'text', 'text': 'write.content must be of type string'}],
+    }
+
+
+def test_edit_requires_edits_field():
+    result = native.invoke('unused', 'edit', {'path': 'file', 'oldText': 'a', 'newText': 'b'})
+    assert result['isError']
+    assert result['content'][0]['text'] == 'edit.edits is required'
+
+
 def test_read_raw_lines_and_continuation(tmp_path):
     path = tmp_path / 'file.txt'
     path.write_bytes(b'zero\r\n1: one\r\ntwo\nthree')
-    result = worker.read(str(path), offset=2, limit=2)
+    result = worker.read(str(path), offset=2.0, limit=2)
     text = '1: one\r\ntwo\n\n[1 more lines in file. Use offset=4 to continue.]'
     assert result == {'content': [{'type': 'text', 'text': text}], 'structuredContent': text}
     assert worker.read(str(path))['structuredContent'] == 'zero\r\n1: one\r\ntwo\nthree'
@@ -45,8 +63,22 @@ def test_read_raw_lines_and_continuation(tmp_path):
         worker.read(str(path), offset=5)
 
 
-def test_read_caps_bytes_and_lines(tmp_path):
+@pytest.mark.parametrize('args,selected', [
+    ({'offset': 0}, 'one\ntwo\nthree'),
+    ({'offset': -1}, 'one\ntwo\nthree'),
+    ({'offset': 2.5}, 'two\nthree'),
+    ({'limit': 1.5}, 'one'),
+    ({'limit': -1}, 'one\ntwo'),
+    ({'limit': 0}, ''),
+])
+def test_read_pi_line_ranges(tmp_path, args, selected):
     path = tmp_path / 'file.txt'
+    path.write_text('one\ntwo\nthree')
+    assert worker.read(str(path), **args)['structuredContent'].split('\n\n')[0] == selected
+
+
+def test_read_caps_bytes_and_lines(tmp_path):
+    path = tmp_path / 'file with spaces.txt'
     path.write_text('row\n' * 2001)
     result = worker.read(str(path))
     assert result['details']['truncation']['outputLines'] == 2000
@@ -54,7 +86,30 @@ def test_read_caps_bytes_and_lines(tmp_path):
     path.write_text('€' * 20000 + '\ntail')
     result = worker.read(str(path))
     assert result['details']['truncation']['firstLineExceedsLimit']
+    assert f"sed -n '1p' '{path}' | head" in result['structuredContent']
     assert worker.read(str(path), offset=2)['structuredContent'] == 'tail'
+
+
+def test_read_counts_final_lf_at_byte_limit(tmp_path):
+    path = tmp_path / 'file.txt'
+    path.write_bytes(b'a' * worker.MAX_BYTES + b'\n')
+    result = worker.read(str(path))
+    assert result['details']['truncation']['truncatedBy'] == 'bytes'
+    assert 'Use offset=2 to continue.' in result['structuredContent']
+
+
+def test_bash_tail_preserves_newline_when_retained_lines_fit():
+    output, details, _ = capture_tail(io.BytesIO(b'a' * (5 * worker.MAX_BYTES) + b'\nlast\n'))
+    assert output == 'last\n'
+    assert details['truncatedBy'] == 'bytes'
+    assert details['outputLines'] == 1
+    assert not details['lastLinePartial']
+
+
+def test_write_directory_reports_error(tmp_path):
+    result = worker.execute('write', {'path': str(tmp_path), 'content': 'x'})
+    assert result['isError']
+    assert result['content'][0]['text'].startswith('EISDIR:')
 
 
 def test_edit_batch_preserves_bom_line_endings_and_produces_diff(tmp_path):
@@ -68,6 +123,13 @@ def test_edit_batch_preserves_bom_line_endings_and_produces_diff(tmp_path):
     assert result['details']['firstChangedLine'] == 1
     assert '+1 first' in result['details']['diff']
     assert '+third\n' in result['details']['patch']
+
+
+def test_edit_diff_counts_final_empty_line_for_number_width(tmp_path):
+    path = tmp_path / 'file.txt'
+    path.write_text('old\n' + 'row\n' * 8)
+    result = worker.edit(str(path), [{'oldText': 'old', 'newText': 'new'}])
+    assert result['details']['diff'].startswith('- 1 old\n+ 1 new\n')
 
 
 def test_edit_diff_keeps_repeated_lines_outside_the_change(tmp_path):

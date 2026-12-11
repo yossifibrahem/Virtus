@@ -7,13 +7,12 @@ import { escapeHtml } from './format.js';
 import { scrollToBottom } from './renderer_core.js';
 import { prepareAssistantRow, attachCollapsible, tryGroupBlock, updateGroupLabel, setWorkLogProcessing } from './renderer_groups.js';
 
-function createThinkingMarkup({ label, chevron, body = '', streaming = false, display = 'none' }) {
+function createThinkingMarkup({ label, chevron, body = '', display = 'none' }) {
   return `
     <button class="thinking-header">
       <span class="thinking-chevron">${chevron}</span>
       <span class="thinking-icon">${ICONS.bulb}</span>
       <span class="thinking-label">${label}</span>
-      <span class="activity-state">${streaming ? 'Reasoning' : 'Notes'}</span>
     </button>
     <pre class="thinking-body" style="display:${display}">${body}</pre>`;
 }
@@ -26,7 +25,6 @@ export function createThinkingBlock() {
     html: createThinkingMarkup({
       label:     'Thinking…',
       chevron:   startOpen ? ICONS.chevronDown : ICONS.chevronRight,
-      streaming: true,
       display:   startOpen ? 'block' : 'none',
     }),
   });
@@ -56,7 +54,6 @@ export function finalizeThinkingBlock(bodyEl, fullText) {
 
   block.classList.remove('thinking-streaming');
   block.querySelector('.thinking-label').textContent = 'Thought process';
-  block.querySelector('.activity-state').textContent = 'Notes';
   bodyEl.textContent = fullText;
 
   // Collapse when done unless the user manually toggled it open mid-stream.

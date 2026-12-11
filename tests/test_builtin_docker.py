@@ -69,6 +69,7 @@ def test_bash_timeout_cancel_flood_and_background_cleanup(runtime):
     result = native.invoke(rid, 'bash', {'command': "python -c \"print('HEAD'+'x'*1200000+'TAIL')\""})
     text = result['content'][0]['text']
     assert 'HEAD' not in text and 'TAIL' in text and 'Full output' in text
+    assert 'line is 0B' not in text
     assert len(text.encode()) < 52000
     saved = result['details']['fullOutputPath']
     assert native.invoke(rid, 'read', {'path': saved})['details']['truncation']['firstLineExceedsLimit']

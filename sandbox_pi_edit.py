@@ -245,7 +245,7 @@ def render_diff(path, old, new, replacements):
         for first, last, new_first, new_last in diff_windows(before, after, replacements)
         for group in context_groups(diff_operations(before[first:last], after[new_first:new_last], first, new_first))
     )
-    width = len(str(max(len(before), len(after))))
+    width = len(str(max(old.count('\n'), new.count('\n')) + 1))
     patch = [f'--- {path}\n', f'+++ {path}\n']
     display = []
     first_changed = None

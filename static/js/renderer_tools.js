@@ -78,9 +78,7 @@ export function createToolStrip(toolName, displayName = '') {
   strip.dataset.displayName = usingLabel;
   strip.innerHTML = `
     <span class="tool-icon">${getToolIconSvg(toolName)}</span>
-    <span class="tui-name">${escapeHtml(usingLabel)}</span>
-    <span class="activity-state">Preparing</span>
-    <div class="activity-pending">Preparing this step…</div>`;
+    <span class="tui-name">${escapeHtml(usingLabel)}</span>`;
   row.appendChild(strip);
   tryGroupBlock(strip);
   setWorkLogProcessing(true);
@@ -159,7 +157,6 @@ export function toolStripSetRunning(strip, args = {}) {
     <${rowTag} class="tool-strip-running-row" ${hasArgs ? 'type="button"' : ''}>
       <span class="tool-icon">${getToolIconSvg(name)}</span>
       <span class="tui-name">${escapeHtml(displayName)}</span>
-      <span class="activity-state">Running</span>
       ${hasArgs ? `<span class="tr-chevron">${ICONS.chevronRight}</span>` : ''}
     </${rowTag}>
     ${hasArgs ? `<div class="tc-item-args" style="display:none">${renderRunningArgs(name, args)}</div>` : ''}`;

@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -50,14 +51,16 @@ def resolve_path(value, *, reading=False):
     return Path(path)
 
 
-def logical_lines(file):
+def logical_lines(file, remaining):
     """Yield each LF-delimited line's bounded UTF-8 prefix and full decoded size."""
     while True:
         decoder = codecs.getincrementaldecoder('utf-8')('replace')
         prefix = bytearray()
         size = 0
         while True:
-            block = file.readline(CHUNK)
+            block = file.readline(CHUNK if remaining is None else min(CHUNK, remaining))
+            if remaining is not None:
+                remaining -= len(block)
             newline = block.endswith(b'\n')
             finished = newline or not block
             raw = decoder.decode(block[:-1] if newline else block, final=finished).encode()
@@ -71,32 +74,38 @@ def logical_lines(file):
 
 
 def select_text(file, path, offset, limit):
+    # A text read stops at the original file size even if another process appends to it.
+    size = os.fstat(file.fileno()).st_size or None
     start = max(0, (offset or 1) - 1)
     end = start + limit if limit is not None else None
     start_index = int(start)
-    if end is not None and end < 0:
-        # JavaScript Array.slice interprets a negative endpoint from EOF.
-        count = 1 + sum(block.count(b'\n') for block in iter(lambda: file.read(CHUNK), b''))
+    end_index = int(end) if end is not None and end != math.inf else None
+    if end_index is not None and end_index < 0:
+        # A negative slice endpoint counts backward from the end of the file.
+        remaining = size
+        line_count = 1
+        while block := file.read(CHUNK if remaining is None else min(CHUNK, remaining)):
+            line_count += block.count(b'\n')
+            if remaining is not None:
+                remaining -= len(block)
         file.seek(0)
-        end_index = max(0, count + int(end)) if int(end) else 0
-    else:
-        end_index = int(end) if end is not None else None
+        end_index = max(0, line_count + end_index)
 
     head = []
     selected = total_bytes = shown_bytes = first_size = 0
     reason = None
     last_size = 0
-    for index, (line, size) in enumerate(logical_lines(file)):
+    for index, (line, line_size) in enumerate(logical_lines(file, size)):
         if index < start_index or (end_index is not None and index >= end_index):
             continue
         if not selected:
-            first_size = size
-        total_bytes += size + bool(selected)
+            first_size = line_size
+        total_bytes += line_size + bool(selected)
         selected += 1
-        last_size = size
+        last_size = line_size
         if reason:
             continue
-        cost = size + bool(head)
+        cost = line_size + bool(head)
         if len(head) == MAX_LINES:
             reason = 'lines'
         elif shown_bytes + cost > MAX_BYTES:
@@ -114,9 +123,8 @@ def select_text(file, path, offset, limit):
     if total_lines <= MAX_LINES and total_bytes <= MAX_BYTES:
         if reason == 'lines' and last_size == 0:
             content += '\n'
-        if limit is not None and start + limit < total_file_lines:
-            selected_end = min(start + limit, total_file_lines)
-            content += f'\n\n[{total_file_lines - selected_end:g} more lines in file. Use offset={selected_end + 1:g} to continue.]'
+        if end is not None and end < total_file_lines:
+            content += f'\n\n[{total_file_lines - end:g} more lines in file. Use offset={end + 1:g} to continue.]'
         return text_result(content, structuredContent=content)
 
     details = {
@@ -126,12 +134,15 @@ def select_text(file, path, offset, limit):
         'firstLineExceedsLimit': first_size > MAX_BYTES, 'maxLines': MAX_LINES, 'maxBytes': MAX_BYTES,
     }
     if first_size > MAX_BYTES:
-        text = (f'[Line {display_start:g} is {size_label(first_size)}, exceeds {size_label(MAX_BYTES)} limit. '
-                f"Use bash: sed -n '{display_start:g}p' {path} | head -c {MAX_BYTES}]")
+        text = (f'[Line {start_index + 1} is {size_label(first_size)}, exceeds {size_label(MAX_BYTES)} limit. '
+                f"Use bash: sed -n '{start_index + 1}p' {shlex.quote(str(path))} | head -c {MAX_BYTES}]")
     else:
         end_line = display_start + len(head) - 1
         cap = f' ({size_label(MAX_BYTES)} limit)' if reason == 'bytes' else ''
-        text = f'{content}\n\n[Showing lines {display_start:g}-{end_line:g} of {total_file_lines}{cap}. Use offset={end_line + 1:g} to continue.]'
+        text = (
+            f'{content}\n\n[Showing lines {display_start:g}-{end_line:g} '
+            f'of {total_file_lines}{cap}. Use offset={end_line + 1:g} to continue.]'
+        )
     return text_result(text, details={'truncation': details}, structuredContent=text)
 
 
@@ -169,11 +180,15 @@ def encode_image(image, kind, **options):
     return output.getvalue()
 
 
+def base64_size(data):
+    return (len(data) + 2) // 3 * 4
+
+
 def resize_image(image, data, kind):
     from PIL.Image import Resampling
 
     width, height = image.size
-    if max(width, height) <= 2000 and (len(data) + 2) // 3 * 4 < IMAGE_BASE64_LIMIT:
+    if max(width, height) <= 2000 and base64_size(data) < IMAGE_BASE64_LIMIT:
         return data, kind, width, height
     scale = 2000 / max(width, height, 2000)
     width, height = (max(1, math.floor(side * scale + .5)) for side in (width, height))
@@ -182,13 +197,13 @@ def resize_image(image, data, kind):
         png = encode_image(resized.convert('RGBA'), 'PNG')
         color = resized.convert('RGB')
         jpeg = encode_image(color, 'JPEG', quality=80)
-        candidates = sorted(((png, 'PNG'), (jpeg, 'JPEG')), key=lambda entry: len(entry[0]))
+        candidates = sorted(((png, 'PNG'), (jpeg, 'JPEG')), key=lambda entry: base64_size(entry[0]))
         for candidate, encoding in candidates:
-            if (len(candidate) + 2) // 3 * 4 < IMAGE_BASE64_LIMIT:
+            if base64_size(candidate) < IMAGE_BASE64_LIMIT:
                 return candidate, encoding, width, height
         for quality in (85, 70, 55, 40):
             candidate = encode_image(color, 'JPEG', quality=quality)
-            if (len(candidate) + 2) // 3 * 4 < IMAGE_BASE64_LIMIT:
+            if base64_size(candidate) < IMAGE_BASE64_LIMIT:
                 return candidate, 'JPEG', width, height
         if width == height == 1:
             raise ValueError('No resize fits the inline image limit')
@@ -199,6 +214,8 @@ def image_result(file, kind):
     from PIL import Image, ImageOps
 
     original_mime = IMAGE_TYPES[kind]
+    converted = kind == 'BMP'
+    reason = 'converted to a supported inline image format' if converted else 'resized below the inline image size limit'
     try:
         data = file.read(IMAGE_INPUT_LIMIT + 1)
         if len(data) > IMAGE_INPUT_LIMIT:
@@ -206,13 +223,12 @@ def image_result(file, kind):
         with Image.open(io.BytesIO(data)) as original:
             image = ImageOps.exif_transpose(original)
             width, height = image.size
-            converted = kind == 'BMP'
             if converted:
+                data = encode_image(image.convert('RGBA'), 'PNG')
                 kind = 'PNG'
-                data = encode_image(image.convert('RGBA'), kind)
+                reason = 'resized below the inline image size limit'
             data, kind, resized_width, resized_height = resize_image(image, data, kind)
     except (OSError, ValueError, Image.DecompressionBombError):
-        reason = 'converted to a supported inline image format' if kind == 'BMP' else 'resized below the inline image size limit'
         text = f'Read image file [{original_mime}]\n[Image omitted: could not be {reason}.]'
         return text_result(text, structuredContent=text)
 
@@ -243,7 +259,7 @@ def read(path, offset=None, limit=None):
     with file:
         kind = image_format(file.read(4100))
         file.seek(0)
-        return image_result(file, kind) if kind else select_text(file, path, offset, limit)
+        return image_result(file, kind) if kind else select_text(file, resolved, offset, limit)
 
 
 def atomic_write(target, content, revision, mode):
@@ -265,18 +281,22 @@ def atomic_write(target, content, revision, mode):
 
 
 def destination(path):
-    target = resolve_path(path).resolve()
-    if target.exists():
+    target = path.resolve()
+    try:
         mode = target.stat().st_mode
-        if not stat.S_ISREG(mode):
-            raise ValueError('Target must be a regular file')
-        return target, fingerprint(target), stat.S_IMODE(mode) & 0o777
-    return target, None, 0o644
+    except FileNotFoundError:
+        return target, None, 0o644
+    if stat.S_ISDIR(mode):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+    if not stat.S_ISREG(mode):
+        raise ValueError('Target must be a regular file')
+    return target, fingerprint(target), stat.S_IMODE(mode) & 0o777
 
 
 def write(path, content):
-    target, revision, mode = destination(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    resolved = resolve_path(path)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    target, revision, mode = destination(resolved)
     atomic_write(target, content, revision, mode)
     return text_result(f'Successfully wrote to {path}')
 
@@ -284,9 +304,11 @@ def write(path, content):
 def edit(path, edits):
     if not edits:
         raise ValueError('Edit tool input is invalid. edits must contain at least one replacement.')
-    target, revision, mode = destination(path)
+    target, revision, mode = destination(resolve_path(path))
     if revision is None:
         raise ValueError(f'Could not edit file: {path}. Error code: ENOENT.')
+    if not os.access(target, os.R_OK | os.W_OK):
+        raise ValueError(f'Could not edit file: {path}. Error code: EACCES.')
     with regular(target) as file:
         raw = file.read().decode('utf-8', 'replace')
     content, details = apply_edits(raw, edits, path)

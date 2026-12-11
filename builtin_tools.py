@@ -31,7 +31,7 @@ def parameter(kind, description):
     return {'type': kind, 'description': description}
 
 
-# Pi v1.9.0's default coding tool set and JSON Schema contracts.
+# Pi v1.9.1's default coding tool set and JSON Schema contracts.
 PI_SCHEMAS = [
     schema(
         'read',
@@ -151,21 +151,6 @@ def validate_value(value, spec, label):
         raise ValueError(f'{label} must be of type {kind}')
 
 
-def prepare(name, args):
-    if name == 'edit' and isinstance(args, dict):
-        # Pi accepts model-generated JSON strings and single objects for edits.
-        edits = args.get('edits')
-        if isinstance(edits, str):
-            try:
-                edits = json.loads(edits)
-            except ValueError:
-                pass
-        if isinstance(edits, dict):
-            edits = [edits]
-        args = {**args, 'edits': edits}
-    return args
-
-
 def validate(name, args):
     if name in PI_NAMES:
         validate_value(args, PI_PARAMETERS[name], name)
@@ -183,10 +168,14 @@ def error_result(message):
 
 
 def invoke(runtime_id, name, args, cancel=None):
-    args = prepare(name, args)
-    validate(name, args)
     if cancel and cancel.is_set():
         raise ValueError('Operation cancelled')
+    try:
+        validate(name, args)
+    except ValueError as error:
+        if name in PI_NAMES:
+            return error_result(str(error))
+        raise
     if name == 'update_memory':
         try:
             state = memory_service.update(args['content'], args['revision'], require_enabled=True)
