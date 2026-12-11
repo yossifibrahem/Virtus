@@ -1,50 +1,22 @@
-/* ─── Unified Attachment Card ─────────────────────────────────────────────────
- *
- * Single source of truth for attachment cards used in both:
- *   - The composer's image-preview bar  (was: .composer-attachment-card)
- *   - Message attachment grids          (was: .msg-attachment-card)
- *
- * HTML structure
- * ──────────────
- * Image card:
- *   <div class="attachment-card attachment-card--image">
- *     <img class="attachment-card-thumb" src="…" alt="…">
- *     <!-- optional label overlay on image cards -->
- *     <div class="attachment-card-overlay">
- *       <span class="attachment-card-name">photo.jpg</span>
- *     </div>
- *     <button class="attachment-card-remove">…</button>
- *   </div>
- *
- * File card:
- *   <div class="attachment-card attachment-card--file">
- *     <div class="attachment-card-body">
- *       <span class="attachment-card-name">report.pdf</span>
- *       <div class="attachment-card-footer">
- *         <span class="attachment-card-badge">PDF</span>
- *         <span class="attachment-card-size">142 KB</span>
- *       </div>
- *     </div>
- *     <button class="attachment-card-remove">…</button>
- *   </div>
- *
- * ─────────────────────────────────────────────────────────────────────────── */
+/* Attachment cards shared by the composer and message history. */
 
 /* ─── Base card ───────────────────────────────────────────────────────────── */
 .attachment-card {
   position: relative;
-  flex: 0 0 min(112px, calc(50vw - 44px));
-  width: min(112px, calc(50vw - 44px));
+  flex: none;
+  align-self: flex-start;
+  width: 104px;
+  max-width: 100%;
   aspect-ratio: 1 / 1;
-  border: 1px solid var(--border2);
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   background: var(--surface2);
   overflow: visible;
 }
 
 
 /* ─── Image variant ───────────────────────────────────────────────────────── */
-.attachment-card--image {
+.msg-attachments-grid .attachment-card--image {
   cursor: zoom-in;
 }
 
@@ -55,83 +27,61 @@
   height: 100%;
   display: block;
   object-fit: cover;
-}
-
-.attachment-card-thumb {
   border-radius: inherit;
 }
 
 
 /* ─── File variant ────────────────────────────────────────────────────────── */
 .attachment-card--file {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 8px;
   cursor: default;
 }
 
-.attachment-card-body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-  min-width: 0;
-  padding: 10px;
+:root[data-theme="light"] .user-row .attachment-card--file {
+  background: var(--surface);
 }
 
-/* ─── Text elements ───────────────────────────────────────────────────────── */
-.attachment-card-name {
-  color: var(--text);
-  font-size: max(11px, .7rem);
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-word;
-}
-
-/* ─── Footer (badges + size) ──────────────────────────────────────────────── */
-.attachment-card-footer {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  margin-top: auto;
-  padding-top: 4px;
-}
-
-.attachment-card-badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 18px;
-  padding: 0 4px;
-  border: 1px solid var(--border2);
-  border-radius: 4px;
-  background: var(--surface2);
+.attachment-card--file > .app-icon {
+  justify-self: center;
   color: var(--text2);
-  font-family: var(--font-mono);
-  font-size: max(11px, .7rem);
-  line-height: 1;
 }
 
-.attachment-card-size {
-  color: var(--text3);
-  font-size: max(11px, .7rem);
-  font-family: var(--font-mono);
+.attachment-card--file > .app-icon svg {
+  width: 24px;
+  height: 24px;
 }
 
-.attachment-card-overlay {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 5px 8px;
-  border-radius: 0 0 7px 7px;
-  background: rgba(0, 0, 0, .72);
-  pointer-events: none;
+.attachment-card-label {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
 }
 
-.attachment-card-overlay .attachment-card-name {
-  color: #fff;
+.attachment-card-name,
+.attachment-card-type {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.attachment-card-name {
+  min-width: 0;
+  color: var(--text);
+  font-size: .8rem;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.attachment-card-type {
+  flex: none;
+  max-width: 50%;
+  color: var(--text2);
+  font-size: .7rem;
+  font-weight: 500;
 }
 
 /* ─── Remove button ───────────────────────────────────────────────────────── */

@@ -24,6 +24,7 @@
 .msg-role-label { font-family: var(--font-roman); font-size: .68rem; font-weight: 400; text-transform: none; letter-spacing: 0; }
 #messages .user-row .msg-meta { display: none; }
 .user-row .msg-content { width: fit-content; max-width: 85%; padding: 10px 14px; border-radius: 9px; border-color: transparent; background: var(--surface2); }
+:root[data-theme="light"] .user-row .msg-content { background: var(--surface); }
 .msg-content { overflow-wrap: anywhere; }
 .msg-content pre code { padding-right: 38px; }
 .msg-content code:not(pre code) { color: var(--text); background: var(--code-bg); border-color: var(--border); }

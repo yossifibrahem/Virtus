@@ -1,8 +1,9 @@
 // Chat attachments — pending uploads, previews, and workspace file upload helpers.
 
 import { api } from './api.js';
+import { createAttachmentCard } from './attachment_card.js';
+import { createElement } from './dom.js';
 import { ICONS } from './icons.js';
-import { escapeHtml, fileExtensionLabel } from './format.js';
 
 
 // Keep one ordered list so mixed uploads render in the exact order the user picked them.
@@ -36,36 +37,18 @@ function refreshImagePreviewBar() {
   bar.innerHTML = '';
 
   pendingAttachments.forEach((entry, idx) => {
-    const wrap = document.createElement('div');
-    wrap.className = `attachment-card ${entry.kind === 'image' ? 'attachment-card--image' : 'attachment-card--file'}`;
-
-    if (entry.kind === 'image') {
-      wrap.innerHTML = `
-        <img class="attachment-card-thumb" src="${entry.previewUrl}" alt="" />
-        <div class="attachment-card-overlay">
-          <div class="attachment-card-name" title="${escapeHtml(entry.name || 'image')}">${escapeHtml(entry.name || 'image')}</div>
-        </div>
-        <button class="attachment-card-remove" title="Remove attachment" aria-label="Remove attachment">
-          ${ICONS.close}
-        </button>`;
-    } else {
-      wrap.innerHTML = `
-        <div class="attachment-card-body">
-          <div class="attachment-card-name" title="${escapeHtml(entry.name || 'file')}">${escapeHtml(entry.name || 'file')}</div>
-          <div class="attachment-card-footer">
-            <span class="attachment-card-badge">${escapeHtml(fileExtensionLabel(entry.name || 'file'))}</span>
-          </div>
-        </div>
-        <button class="attachment-card-remove" title="Remove attachment" aria-label="Remove attachment">
-          ${ICONS.close}
-        </button>`;
-    }
-
-    wrap.querySelector('.attachment-card-remove').addEventListener('click', () => {
+    const card = createAttachmentCard({ kind: entry.kind, name: entry.name, url: entry.previewUrl });
+    const removeButton = createElement('button', {
+      className: 'attachment-card-remove',
+      html: ICONS.close,
+      attrs: { type: 'button', title: 'Remove attachment', 'aria-label': 'Remove attachment' },
+    });
+    removeButton.addEventListener('click', () => {
       pendingAttachments.splice(idx, 1);
       refreshImagePreviewBar();
     });
-    bar.appendChild(wrap);
+    card.appendChild(removeButton);
+    bar.appendChild(card);
   });
   notifyAttachmentsChanged();
 }

@@ -1,8 +1,8 @@
 // Attachment card rendering and multi-part content helpers.
 
+import { createAttachmentCard } from './attachment_card.js';
 import { createElement } from './dom.js';
 import { applyMarkdown } from './markdown.js';
-import { escapeHtml, formatBytes, fileExtensionLabel } from './format.js';
 
 export function normalizeContentAttachments(content = {}) {
   return Array.isArray(content?.attachments) ? content.attachments.filter(entry => entry?.kind) : [];
@@ -20,40 +20,14 @@ export function createAttachmentsGrid(content, { className = '', edit = false } 
   return attachmentsWrap;
 }
 
-export function renderAttachmentCard(attachment, { edit = false } = {}) {
+function renderAttachmentCard(attachment, { edit }) {
+  const card = createAttachmentCard(attachment, { edit });
   if (attachment.kind === 'image') {
-    const card = createElement('div', {
-      className: `attachment-card attachment-card--image${edit ? ' msg-edit-image-card' : ''}`,
-      html: `<img class="attachment-card-thumb${edit ? ' msg-edit-image-thumb' : ''}" alt="" />
-             <div class="attachment-card-overlay">
-               <span class="attachment-card-name"></span>
-             </div>`,
-    });
-    const img = card.querySelector('img');
-    img.src = attachment.url || '';
-    img.alt = attachment.name || 'image';
-    card.querySelector('.attachment-card-name').textContent = attachment.name || 'image';
     card.title = attachment.name ? `Open ${attachment.name}` : 'Open image';
-    card.style.cursor = 'zoom-in';
     card.addEventListener('click', () => {
       if (attachment.url) window.open(attachment.url, '_blank');
     });
-    return card;
   }
-
-  const card = createElement('div', { className: `attachment-card attachment-card--file${edit ? ' msg-edit-file-card' : ''}` });
-  card.title = attachment.path ? `Available to tools at ${attachment.path}` : '';
-  const badge = fileExtensionLabel(attachment.name || 'file');
-  const size = formatBytes(attachment.size || 0, { emptyZero: true });
-  card.innerHTML = `
-    <div class="attachment-card-body">
-      <div class="attachment-card-name"></div>
-      <div class="attachment-card-footer">
-        <span class="attachment-card-badge">${escapeHtml(badge)}</span>
-        ${size ? `<span class="attachment-card-size">${size}</span>` : ''}
-      </div>
-    </div>`;
-  card.querySelector('.attachment-card-name').textContent = attachment.name || 'file';
   return card;
 }
 
